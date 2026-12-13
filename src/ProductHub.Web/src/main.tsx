@@ -60,20 +60,13 @@ import { CatalogOverview } from "@/components/catalog-overview";
 import { CatalogDetail } from "@/components/catalog-detail";
 import { ProductSheet } from "@/components/product-sheet";
 import { ProductDetail } from "@/components/product-detail";
+import { draftStatusLabel, StatusBadge } from "@/components/status-badge";
 import { ViewerDashboard } from "@/components/viewer-dashboard";
 import { Toaster, toast } from "sonner";
 import "./shadcn.css";
-import "./styles.css";
 import "./auth.css";
 import "./admin.css";
 import "./workspace.css";
-
-const statusName = (status: Draft["status"]) =>
-  typeof status === "string"
-    ? status
-    : (["Pending review", "Approved", "Rejected"][status] ?? "Unknown");
-const statusClass = (status: Draft["status"]) =>
-  statusName(status).toLowerCase().replace(" ", "-");
 
 function App() {
   const confirm = useConfirmation();
@@ -863,21 +856,21 @@ function App() {
     }
   };
   const pending =
-    draft && statusName(draft.status).toLowerCase().includes("pending");
+    draft && draftStatusLabel(draft.status) === "In review";
   const renderDraftSelectionActions = (
     rows: Array<{ draft: Draft }>,
     clearSelection: () => void,
   ) => {
     const selectedDrafts = rows.map((row) => row.draft);
     const approvableDrafts = selectedDrafts.filter((item) =>
-      statusName(item.status).toLowerCase().includes("pending"),
+      draftStatusLabel(item.status) === "In review",
     );
     const rejectableDrafts = selectedDrafts.filter((item) =>
-      ["Pending review", "Approved"].includes(statusName(item.status)),
+      ["In review", "Approved"].includes(draftStatusLabel(item.status)),
     );
     const onlyDraft = selectedDrafts.length === 1 ? selectedDrafts[0] : null;
     const singleApproved =
-      onlyDraft && statusName(onlyDraft.status) === "Approved"
+      onlyDraft && draftStatusLabel(onlyDraft.status) === "Approved"
         ? onlyDraft
         : null;
 
@@ -928,12 +921,12 @@ function App() {
     );
   };
   const draftHistoryData: DraftHistoryRow[] = languageDrafts.map(
-    (item, index) => ({
+    (item) => ({
       draft: item,
       version: `Draft ${item.id.slice(0, 8)}`,
       title: item.title,
       createdAt: item.createdAt,
-      status: statusName(item.status),
+      status: draftStatusLabel(item.status),
     }),
   );
   const draftHistoryColumns: ColumnDef<DraftHistoryRow>[] = [
@@ -942,10 +935,25 @@ function App() {
       header: "Version",
       meta: { label: "Version" },
       cell: ({ row }) => (
-        <span className="font-medium">{row.original.version}</span>
+        <code className="whitespace-nowrap" title={row.original.draft.id}>{row.original.version}</code>
       ),
     },
-    { accessorKey: "title", header: "Title", meta: { label: "Title" } },
+    {
+      accessorKey: "title",
+      header: "Title",
+      meta: { label: "Title" },
+      enableHiding: false,
+      cell: ({ row }) => {
+        const item = row.original.draft;
+        const isSelected = item.id === draft?.id;
+        return (
+          <button type="button" className="table-row-action" aria-current={isSelected || undefined}
+            onClick={() => { if (!isSelected) void navigate(() => setDraftId(item.id)); }}>
+            {item.title}
+          </button>
+        );
+      },
+    },
     {
       accessorKey: "createdAt",
       header: "Created",
@@ -960,14 +968,7 @@ function App() {
       accessorKey: "status",
       header: "Status",
       meta: { label: "Status" },
-      cell: ({ row }) => (
-        <Badge
-          variant="outline"
-          className={statusClass(row.original.draft.status)}
-        >
-          {row.original.status}
-        </Badge>
-      ),
+      cell: ({ row }) => <StatusBadge status={draftStatusLabel(row.original.draft.status)} />,
     },
     {
       id: "published",
@@ -977,9 +978,9 @@ function App() {
       cell: ({ row }) => {
         const item = row.original.draft;
         if (item.isCurrent)
-          return <Badge className="current-status">Published</Badge>;
+          return <StatusBadge status="Published" />;
         if (row.original.status !== "Approved")
-          return <span className="not-published">—</span>;
+          return <span className="text-muted-foreground">—</span>;
         return (
           <Button
             size="sm"
@@ -988,26 +989,6 @@ function App() {
             onClick={() => makeCurrent(item)}
           >
             Make current
-          </Button>
-        );
-      },
-    },
-    {
-      id: "action",
-      header: "Action",
-      meta: { label: "Action" },
-      enableSorting: false,
-      cell: ({ row }) => {
-        const item = row.original.draft;
-        const isSelected = item.id === draft?.id;
-        return (
-          <Button
-            size="sm"
-            variant={isSelected ? "secondary" : "ghost"}
-            disabled={isSelected}
-            onClick={() => navigate(() => setDraftId(item.id))}
-          >
-            {isSelected ? "Viewing" : "View"}
           </Button>
         );
       },
@@ -1023,7 +1004,7 @@ function App() {
     setCurrentUser(null);
   };
   if (currentUser === undefined)
-    return <div className="auth-loading">Loading Product Intelligence…</div>;
+    return <div className="auth-loading" role="status">Loading Product Intelligence…</div>;
   if (currentUser === null) return <Login onLogin={setCurrentUser} />;
   if (currentUser.role !== "Admin")
     return <Storefront user={currentUser} onLogout={logout} />;
@@ -1233,39 +1214,19 @@ function App() {
                   <TabsTrigger value="audit">Model audit</TabsTrigger>
                 </TabsList>
                 <TabsContent value="history" className="mt-3">
-                  <div className="mb-3 flex items-center justify-between gap-2 text-xs">
-                    <span>
-                      Drafts · Page {draftPage} of {Math.max(1, draftPages)}
-                    </span>
-                    <div className="flex gap-2">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={draftPage <= 1 || loadingDrafts}
-                        onClick={() =>
-                          navigate(() => setDraftPage((page) => page - 1))
-                        }
-                      >
-                        Newer drafts
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={draftPage >= draftPages || loadingDrafts}
-                        onClick={() =>
-                          navigate(() => setDraftPage((page) => page + 1))
-                        }
-                      >
-                        Older drafts
-                      </Button>
-                    </div>
-                  </div>
                   <DataTable
                     columns={draftHistoryColumns}
                     data={draftHistoryData}
+                    label="Draft history"
+                    scopeDescription="Search and sort the loaded versions in the selected language."
+                    pagination={{
+                      label: "Draft history pages", page: draftPage, totalPages: draftPages, busy: loadingDrafts,
+                      onPageChange: (page) => void navigate(() => setDraftPage(page)),
+                    }}
                     getRowId={(row) => row.draft.id}
+                    getRowLabel={(row) => row.title}
                     renderSelectedActions={renderDraftSelectionActions}
-                    searchPlaceholder="Filter draft history…"
+                    searchPlaceholder="Filter loaded drafts…"
                     emptyMessage="No draft versions found."
                   />
                 </TabsContent>
@@ -1443,8 +1404,8 @@ function Login({ onLogin }: { onLogin: (user: CurrentUser) => void }) {
         <h2>Sign in</h2>
         <p>Use a local demo account to enter the workspace.</p>
         {error && (
-          <Alert className="error-banner">
-            <AlertDescription>{error}</AlertDescription>
+          <Alert className="error-banner" data-tone="critical">
+            <AlertDescription className="text-inherit">{error}</AlertDescription>
           </Alert>
         )}
         <form onSubmit={submit}>
@@ -1501,23 +1462,31 @@ function Storefront({
     new URLSearchParams(location.search).get("language") === "en" ? "en" : "de",
   );
   const [error, setError] = useState("");
+  const [loadingCatalogs, setLoadingCatalogs] = useState(true);
+  const [loadingProducts, setLoadingProducts] = useState(false);
   useEffect(() => {
-    request<Catalog[]>("/api/catalogs")
+    const controller = new AbortController();
+    request<Catalog[]>("/api/catalogs", { signal: controller.signal })
       .then((data) => {
         setCatalogs(data);
         setCatalogId((id) =>
           data.some((catalog) => catalog.id === id) ? id : (data[0]?.id ?? ""),
         );
       })
-      .catch((e) => setError(e.message));
+      .catch((e) => { if (!controller.signal.aborted) setError(e.message); })
+      .finally(() => { if (!controller.signal.aborted) setLoadingCatalogs(false); });
+    return () => controller.abort();
   }, []);
   const [viewerPage, setViewerPage] = useState(1);
-  const [viewerTotal, setViewerTotal] = useState(0);
+  const [viewerTotal, setViewerTotal] = useState<number>();
+  const active = catalogs.find((catalog) => catalog.id === catalogId);
+  const catalogTotal = active?.productCount;
   useEffect(() => {
     const controller = new AbortController();
     if (catalogId) {
       setProducts([]);
       setError("");
+      setLoadingProducts(true);
       fetch(
         `${API}/api/storefront/catalogs/${catalogId}/products?language=${language}&page=${viewerPage}&pageSize=24`,
         { credentials: "include", signal: controller.signal },
@@ -1527,33 +1496,44 @@ function Storefront({
             throw new Error("Could not load published products.");
           const products: StorefrontProduct[] = await response.json();
           if (controller.signal.aborted) return;
-          setProducts(products);
-          setViewerTotal(
-            Number(response.headers.get("X-Total-Count") ?? products.length),
-          );
+          const count = response.headers.get("X-Total-Count");
+          const total = count === null ? (catalogTotal ?? products.length) : Number(count);
+          const lastPage = Math.max(1, Math.ceil(total / 24));
+          setViewerTotal(total);
+          if (viewerPage > lastPage) {
+            setViewerPage(lastPage);
+          } else {
+            setProducts(products);
+          }
         })
         .catch((error) => {
           if (!controller.signal.aborted) setError(error.message);
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setLoadingProducts(false);
         });
-    }
+    } else setLoadingProducts(false);
     return () => controller.abort();
-  }, [catalogId, language, viewerPage]);
+  }, [catalogId, catalogTotal, language, viewerPage]);
   useEffect(() => {
     const url = new URL(location.href);
     url.searchParams.set("catalog", catalogId);
     url.searchParams.set("language", language);
     history.replaceState(null, "", url);
   }, [catalogId, language]);
-  const active = catalogs.find((x) => x.id === catalogId);
   const text =
     language === "de"
       ? {
           catalog: "Produktkatalog",
-          collections: "Northwind Kollektionen",
           viewer: "Katalogansicht",
           signout: "Abmelden",
           products: "Produkte",
-          curated: "Ausgewählte Kollektion",
+          loading: "Produkte werden geladen…",
+          empty: "Keine Produkte verfügbar",
+          page: "Seite",
+          of: "von",
+          previous: "Vorherige",
+          next: "Nächste",
           waiting:
             "Für dieses Produkt gibt es noch keine freigegebene deutsche Beschreibung.",
           badge: "Deutsche Beschreibung fehlt",
@@ -1561,11 +1541,15 @@ function Storefront({
         }
       : {
           catalog: "Product catalog",
-          collections: "Northwind collections",
           viewer: "Catalog viewer",
           signout: "Sign out",
           products: "products",
-          curated: "Curated collection",
+          loading: "Loading products…",
+          empty: "No products available",
+          page: "Page",
+          of: "of",
+          previous: "Previous",
+          next: "Next",
           waiting:
             "This product does not yet have an approved English description.",
           badge: "English description missing",
@@ -1580,11 +1564,13 @@ function Storefront({
       products={products}
       language={language}
       error={error}
+      loading={loadingCatalogs || loadingProducts}
       text={text}
       page={viewerPage}
-      total={viewerTotal}
+      total={viewerTotal ?? catalogTotal ?? 0}
       onPageChange={setViewerPage}
       onCatalogChange={(id) => {
+        if (id !== catalogId) setViewerTotal(undefined);
         setCatalogId(id);
         setViewerPage(1);
       }}
@@ -1602,6 +1588,6 @@ createRoot(document.getElementById("root")!).render(
     <ConfirmationProvider>
       <App />
     </ConfirmationProvider>
-    <Toaster richColors position="top-right" />
+    <Toaster theme="system" richColors position="top-right" />
   </React.StrictMode>,
 );

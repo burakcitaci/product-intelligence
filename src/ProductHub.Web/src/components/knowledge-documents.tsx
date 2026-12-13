@@ -2,6 +2,7 @@ import { SourceImpact } from "@/components/source-impact";
 import { request } from "@/lib/api";
 import { useState } from "react";
 import { Trash2 } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/native-select";
 
@@ -49,6 +50,8 @@ export function KnowledgeDocuments({
         evidence remains available.
       </p>
       {documents.map((document) => {
+        const failed = document.status === 2 || String(document.status).toLowerCase() === "failed";
+        const ready = documentIsReady(document);
         const newer = documents.filter(
           (candidate) =>
             candidate.id !== document.id &&
@@ -58,26 +61,26 @@ export function KnowledgeDocuments({
         );
         return (
           <div key={document.id} className="rounded-md border p-3">
-            <div className="flex items-center gap-2">
-              <span className="min-w-0 flex-1 truncate text-sm font-medium">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="min-w-28 flex-1 wrap-anywhere text-sm font-medium">
                 {document.fileName}
               </span>
-              <span className="text-xs text-muted-foreground">
+              <Badge tone={document.supersededByDocumentId ? "stale" : ready ? "success" : failed ? "critical" : "info"}>
                 {document.supersededByDocumentId
                   ? "Superseded"
-                  : documentIsReady(document)
+                  : ready
                     ? "Ready"
-                    : document.status === 2 ||
-                        String(document.status).toLowerCase() === "failed"
+                    : failed
                       ? "Failed"
                       : (document.processingStage ?? "Indexing")}
-              </span>
+              </Badge>
               <Button
                 type="button"
                 size="icon"
                 variant="ghost"
                 disabled={busy}
                 aria-label={`Remove ${document.fileName}`}
+                title="Remove source"
                 onClick={() => onRemove(document)}
               >
                 <Trash2 />
@@ -90,9 +93,7 @@ export function KnowledgeDocuments({
                   : `Processing failed · ${document.errorCode}`}
               </p>
             )}
-            {document.productId &&
-              (document.status === 2 ||
-                String(document.status).toLowerCase() === "failed") && (
+            {document.productId && failed && (
                 <Button
                   type="button"
                   size="sm"

@@ -126,13 +126,13 @@ export function RevisionHistory({
                   {diffText(before, after).map((part, index) =>
                     part.kind === "added" ? (
                       <ins
-                        className="bg-emerald-100 text-emerald-950"
+                        data-tone="success"
                         key={index}
                       >
                         {part.text}
                       </ins>
                     ) : part.kind === "removed" ? (
-                      <del className="bg-red-100 text-red-950" key={index}>
+                      <del data-tone="critical" key={index}>
                         {part.text}
                       </del>
                     ) : (

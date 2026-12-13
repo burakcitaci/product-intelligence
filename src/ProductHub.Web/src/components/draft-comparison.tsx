@@ -107,8 +107,8 @@ export function DraftComparison({
           {describe(selected)}
         </p>
         <p className="text-xs">
-          <del className="rounded bg-red-100 px-1 text-red-950">Removed</del>{" "}
-          <ins className="rounded bg-emerald-100 px-1 text-emerald-950">
+          <del className="rounded px-1" data-tone="critical">Removed</del>{" "}
+          <ins className="rounded px-1" data-tone="success">
             Added
           </ins>{" "}
           · Saved content only; comparison does not publish changes.
@@ -130,7 +130,8 @@ export function DraftComparison({
                       <ins
                         key={index}
                         aria-label="Added"
-                        className="rounded bg-emerald-100 text-emerald-950"
+                        className="rounded"
+                        data-tone="success"
                       >
                         {part.text}
                       </ins>
@@ -138,7 +139,8 @@ export function DraftComparison({
                       <del
                         key={index}
                         aria-label="Removed"
-                        className="rounded bg-red-100 text-red-950"
+                        className="rounded"
+                        data-tone="critical"
                       >
                         {part.text}
                       </del>

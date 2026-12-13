@@ -142,7 +142,8 @@ export function GenerationSettings({
           {!hasKnowledge && (
             <p
               role="status"
-              className="rounded-md border border-amber-200 bg-amber-50 p-2.5 text-xs leading-5 text-amber-900"
+              className="rounded-md border p-3 text-xs leading-5"
+              data-tone="warning"
             >
               Upload a document and wait for indexing to complete before using
               RAG.

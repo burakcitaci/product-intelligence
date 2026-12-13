@@ -20,7 +20,7 @@ function useSidebar() {
 
 function Sidebar({ className, ...props }: React.ComponentProps<"aside">) {
   const { open, setOpen } = useSidebar();
-  return <><button aria-label="Close navigation" className={cn("fixed inset-0 z-30 bg-black/40 md:hidden", open ? "block" : "hidden")} onClick={() => setOpen(false)} /><aside className={cn("fixed inset-y-0 left-0 z-40 flex h-dvh w-56 -translate-x-full flex-col border-r bg-[var(--sidebar)] text-[var(--sidebar-foreground)] transition-transform md:translate-x-0", open && "translate-x-0", className)} {...props} /></>;
+  return <><button aria-label="Close navigation" className={cn("fixed inset-0 z-30 bg-overlay md:hidden", open ? "block" : "hidden")} onClick={() => setOpen(false)} /><aside className={cn("fixed inset-y-0 left-0 z-40 flex h-dvh w-56 flex-col border-r bg-[var(--sidebar)] text-[var(--sidebar-foreground)] transition-transform md:visible md:translate-x-0", open ? "translate-x-0" : "invisible -translate-x-full", className)} {...props} /></>;
 }
 
 function SidebarHeader({ className, ...props }: React.ComponentProps<"div">) { return <div className={cn("flex h-18 items-center border-b border-[var(--sidebar-border)] px-4", className)} {...props} />; }

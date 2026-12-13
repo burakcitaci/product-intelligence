@@ -1,13 +1,12 @@
 import React from "react";
-import { AccountMenu, Brand, PageLayout } from "@/components/workspace";
-import { BookOpen, LogOut, Package2 } from "lucide-react";
+import { AccountMenu, Brand, EmptyState, PageLayout } from "@/components/workspace";
+import { Package2 } from "lucide-react";
 
 import { PageHeader } from "@/components/page-header";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { Separator } from "@/components/ui/separator";
 import {
   Sidebar,
   SidebarContent,
@@ -44,6 +43,12 @@ type Copy = {
   viewer: string;
   signout: string;
   products: string;
+  loading: string;
+  empty: string;
+  page: string;
+  of: string;
+  previous: string;
+  next: string;
   waiting: string;
   badge: string;
   facts: string;
@@ -60,6 +65,7 @@ export function ViewerDashboard({
   products,
   language,
   error,
+  loading,
   text,
   onCatalogChange,
   onLanguageChange,
@@ -75,6 +81,7 @@ export function ViewerDashboard({
   products: ProductView[];
   language: "de" | "en";
   error: string;
+  loading: boolean;
   text: Copy;
   onCatalogChange: (id: string) => void;
   onLanguageChange: (language: "de" | "en") => void;
@@ -126,7 +133,7 @@ export function ViewerDashboard({
           />
           <div className="mt-4 flex items-center justify-between gap-3">
             <span className="text-xs text-muted-foreground">
-              {total} {text.products}
+              {loading ? text.loading : error ? "" : `${total} ${text.products}`}
             </span>
             <div
               className="flex rounded-md border bg-card p-0.5"
@@ -136,6 +143,7 @@ export function ViewerDashboard({
               <Button
                 size="sm"
                 variant={language === "de" ? "secondary" : "ghost"}
+                aria-pressed={language === "de"}
                 onClick={() => onLanguageChange("de")}
               >
                 DE
@@ -143,24 +151,23 @@ export function ViewerDashboard({
               <Button
                 size="sm"
                 variant={language === "en" ? "secondary" : "ghost"}
+                aria-pressed={language === "en"}
                 onClick={() => onLanguageChange("en")}
               >
                 EN
               </Button>
             </div>
           </div>
-          {error && (
+          {error ? (
             <Alert className="mt-4 border-destructive/40 text-destructive">
               <AlertDescription>{error}</AlertDescription>
             </Alert>
-          )}
-          {products.length === 0 ? (
-            <Card className="mt-4 grid min-h-48 place-items-center border-dashed p-5 text-center shadow-none">
-              <div>
-                <Package2 className="mx-auto mb-2 size-6 text-muted-foreground" />
-                <h2 className="text-sm font-semibold">No products available</h2>
-              </div>
-            </Card>
+          ) : loading ? (
+            <div className="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-3" aria-label={text.loading} aria-busy="true">
+              {[1, 2, 3].map((item) => <Card key={item} className="min-h-36 bg-muted" />)}
+            </div>
+          ) : products.length === 0 ? (
+            <EmptyState icon={<Package2 />} title={text.empty} />
           ) : (
             <div className="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
               {products.map((product) => (
@@ -171,7 +178,7 @@ export function ViewerDashboard({
                     </span>
                     <div className="min-w-0">
                       <p className="truncate text-xs text-muted-foreground">
-                        {product.brand} · {product.sku}
+                          {product.brand} · <code>{product.sku}</code>
                       </p>
                       <h2 className="mt-0.5 text-sm font-semibold">
                         {product.approvedContent?.title ?? product.name}
@@ -190,10 +197,7 @@ export function ViewerDashboard({
                       ))}
                     </ul>
                   ) : (
-                    <Badge
-                      variant="outline"
-                      className="w-fit border-amber-300 bg-amber-50 text-amber-800"
-                    >
+                    <Badge tone="unavailable">
                       {text.badge}
                     </Badge>
                   )}
@@ -219,29 +223,29 @@ export function ViewerDashboard({
               ))}
             </div>
           )}
-          <div className="mt-4 flex items-center justify-between text-xs">
+          {!error && total > 24 && <div className="table-footer mt-4">
             <span>
-              Page {page} of {Math.max(1, Math.ceil(total / 24))}
+              {text.page} {page} {text.of} {Math.max(1, Math.ceil(total / 24))}
             </span>
             <div className="flex gap-2">
               <Button
                 variant="outline"
                 size="sm"
-                disabled={page <= 1}
-                onClick={() => onPageChange(page - 1)}
+                aria-disabled={loading || page <= 1}
+                onClick={() => { if (!loading && page > 1) onPageChange(page - 1); }}
               >
-                Previous
+                {text.previous}
               </Button>
               <Button
                 variant="outline"
                 size="sm"
-                disabled={page * 24 >= total}
-                onClick={() => onPageChange(page + 1)}
+                aria-disabled={loading || page * 24 >= total}
+                onClick={() => { if (!loading && page * 24 < total) onPageChange(page + 1); }}
               >
-                Next
+                {text.next}
               </Button>
             </div>
-          </div>
+          </div>}
         </PageLayout>
       </SidebarInset>
     </SidebarProvider>

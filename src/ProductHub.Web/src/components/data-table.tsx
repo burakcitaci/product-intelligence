@@ -1,18 +1,16 @@
 import * as React from "react";
 import {
   type ColumnDef,
-  type ColumnFiltersState,
   type RowSelectionState,
   type SortingState,
   type VisibilityState,
   flexRender,
   getCoreRowModel,
   getFilteredRowModel,
-  getPaginationRowModel,
   getSortedRowModel,
   useReactTable,
 } from "@tanstack/react-table";
-import { ChevronDown, ChevronLeft, ChevronRight, Search, SlidersHorizontal, X } from "lucide-react";
+import { ChevronDown, SlidersHorizontal, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -23,16 +21,19 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { SearchField } from "@/components/workspace";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { SearchField } from "@/components/ui/search-field";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TablePagination, TableRow } from "@/components/ui/table";
 
 type DataTableProps<TData, TValue> = {
   columns: ColumnDef<TData, TValue>[];
   data: TData[];
+  label: string;
+  scopeDescription: string;
+  pagination: Omit<React.ComponentProps<typeof TablePagination>, "summary">;
   searchPlaceholder?: string;
   emptyMessage?: string;
-  pageSize?: number;
   getRowId?: (row: TData, index: number) => string;
+  getRowLabel: (row: TData) => string;
   enableRowSelection?: boolean;
   renderSelectedActions?: (
     rows: TData[],
@@ -71,15 +72,17 @@ function SelectionCheckbox({
 export function DataTable<TData, TValue>({
   columns,
   data,
+  label,
+  scopeDescription,
+  pagination,
   searchPlaceholder = "Filter rows…",
   emptyMessage = "No results.",
-  pageSize = 5,
   getRowId,
+  getRowLabel,
   enableRowSelection = true,
   renderSelectedActions,
 }: DataTableProps<TData, TValue>) {
   const [sorting, setSorting] = React.useState<SortingState>([]);
-  const [columnFilters, setColumnFilters] = React.useState<ColumnFiltersState>([]);
   const [columnVisibility, setColumnVisibility] = React.useState<VisibilityState>({});
   const [globalFilter, setGlobalFilter] = React.useState("");
   const [rowSelection, setRowSelection] = React.useState<RowSelectionState>({});
@@ -98,14 +101,14 @@ export function DataTable<TData, TValue>({
       cell: ({ row }) => (
         <SelectionCheckbox
           checked={row.getIsSelected()}
-          label="Select row"
+          label={`Select ${getRowLabel(row.original)}`}
           onChange={(checked) => row.toggleSelected(checked)}
         />
       ),
       enableHiding: false,
       enableSorting: false,
     }),
-    [],
+    [getRowLabel],
   );
   const tableColumns = React.useMemo(
     () => enableRowSelection ? [selectionColumn, ...columns] : columns,
@@ -115,26 +118,25 @@ export function DataTable<TData, TValue>({
   const table = useReactTable({
     data,
     columns: tableColumns,
-    state: { sorting, columnFilters, columnVisibility, globalFilter, rowSelection },
-    initialState: { pagination: { pageSize } },
+    state: { sorting, columnVisibility, globalFilter, rowSelection },
     onSortingChange: setSorting,
-    onColumnFiltersChange: setColumnFilters,
     onColumnVisibilityChange: setColumnVisibility,
     onGlobalFilterChange: setGlobalFilter,
     onRowSelectionChange: setRowSelection,
     enableRowSelection,
+    enableMultiSort: false,
     getRowId,
     getCoreRowModel: getCoreRowModel(),
     getFilteredRowModel: getFilteredRowModel(),
     getSortedRowModel: getSortedRowModel(),
-    getPaginationRowModel: getPaginationRowModel(),
   });
   const selectedRows = table.getSelectedRowModel().rows;
+  const rows = table.getRowModel().rows;
   const clearSelection = () => table.resetRowSelection();
 
   return (
-    <div className="tablecn">
-      <div className="tablecn-toolbar">
+    <div className="table-stack">
+      <div className="table-toolbar">
         <SearchField value={globalFilter} onChange={setGlobalFilter} placeholder={searchPlaceholder} />
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -162,17 +164,17 @@ export function DataTable<TData, TValue>({
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
-
-      <div className="tablecn-frame">
-        <Table>
+      <p className="table-scope">{scopeDescription}</p>
+        <Table label={label} density="compact" aria-busy={pagination.busy}>
           <TableHeader>
             {table.getHeaderGroups().map((headerGroup) => (
               <TableRow key={headerGroup.id}>
                 {headerGroup.headers.map((header) => (
-                  <TableHead key={header.id} aria-sort={header.column.getIsSorted() === "asc" ? "ascending" : header.column.getIsSorted() === "desc" ? "descending" : undefined}>
+                  <TableHead key={header.id} colSpan={header.colSpan} aria-sort={header.column.getIsSorted() === "asc" ? "ascending" : header.column.getIsSorted() === "desc" ? "descending" : undefined}>
                     {header.isPlaceholder ? null : header.column.getCanSort() ? (
                       <button
                         className="tablecn-sort"
+                        type="button"
                         onClick={header.column.getToggleSortingHandler()}
                       >
                         {flexRender(header.column.columnDef.header, header.getContext())}
@@ -193,8 +195,8 @@ export function DataTable<TData, TValue>({
             ))}
           </TableHeader>
           <TableBody>
-            {table.getRowModel().rows.length ? (
-              table.getRowModel().rows.map((row) => (
+            {rows.length ? (
+              rows.map((row) => (
                 <TableRow key={row.id} data-state={row.getIsSelected() ? "selected" : undefined}>
                   {row.getVisibleCells().map((cell) => (
                     <TableCell key={cell.id}>
@@ -205,31 +207,14 @@ export function DataTable<TData, TValue>({
               ))
             ) : (
               <TableRow>
-                <TableCell colSpan={tableColumns.length} className="tablecn-empty">
-                  {emptyMessage}
+                <TableCell colSpan={table.getVisibleLeafColumns().length} className="table-empty">
+                  {pagination.busy ? "Loading rows…" : emptyMessage}
                 </TableCell>
               </TableRow>
             )}
           </TableBody>
         </Table>
-      </div>
-
-      <div className="tablecn-footer">
-        <span>
-          {table.getFilteredRowModel().rows.length} {table.getFilteredRowModel().rows.length === 1 ? "row" : "rows"}
-        </span>
-        <div>
-          <span>
-            Page {table.getState().pagination.pageIndex + 1} of {Math.max(1, table.getPageCount())}
-          </span>
-          <Button variant="outline" size="icon" onClick={() => table.previousPage()} disabled={!table.getCanPreviousPage()} aria-label="Previous page">
-            <ChevronLeft />
-          </Button>
-          <Button variant="outline" size="icon" onClick={() => table.nextPage()} disabled={!table.getCanNextPage()} aria-label="Next page">
-            <ChevronRight />
-          </Button>
-        </div>
-      </div>
+      <TablePagination {...pagination} summary={`${rows.length} ${rows.length === 1 ? "row" : "rows"} shown`} />
 
       {enableRowSelection && selectedRows.length > 0 && (
         <div className="tablecn-action-bar" role="region" aria-label="Selected rows actions">

@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, PackageOpen, Plus, RefreshCw } from "lucide-react";
+import { PackageOpen, RefreshCw } from "lucide-react";
 import { PageHeader } from "@/components/page-header";
-import { EmptyState, PageLayout, SearchField } from "@/components/workspace";
+import { EmptyState, PageLayout } from "@/components/workspace";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
 import { NativeSelect } from "@/components/ui/native-select";
+import { SearchField } from "@/components/ui/search-field";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
@@ -13,6 +13,7 @@ import {
   TableCell,
   TableHead,
   TableHeader,
+  TablePagination,
   TableRow,
 } from "@/components/ui/table";
 
@@ -197,10 +198,6 @@ export function CatalogDetail({
             <option value="en">English</option>
           </NativeSelect>
         </label>
-        <Button variant="ghost" size="sm" onClick={onBack}>
-          <ArrowLeft />
-          All catalogs
-        </Button>
       </div>
       <div
         className="mb-3 flex flex-wrap gap-2"
@@ -227,28 +224,22 @@ export function CatalogDetail({
           size="sm"
           variant="ghost"
           aria-label="Refresh queue"
+          title="Refresh queue"
           disabled={loading}
           onClick={() => setRefresh((value) => value + 1)}
         >
           <RefreshCw />
         </Button>
       </div>
-      <p className="mb-3 text-xs text-muted-foreground">
-        Counts cover all matching products in this catalog for{" "}
-        {language.toUpperCase()}. Missing language means no published
-        description. Stale means facts changed or a cited source was replaced or
-        removed.
+      <p className="table-scope mb-3">
+        Search covers product names, SKUs and brands. Counts cover all matching
+        products in {language.toUpperCase()}. Stale content has changed facts or
+        a replaced or removed source.
       </p>
-      <Card className="overflow-hidden gap-0 p-0 shadow-none">
-        <div className="collection-table-heading">
-          <strong>
-            Review queue{" "}
-            <span>{loading || error ? "—" : (data?.totalCount ?? 0)}</span>
-          </strong>
-          <span>{filters.find((item) => item.id === filter)?.label}</span>
-        </div>
+      <section className="table-stack" aria-labelledby="review-queue-heading">
+        <h2 id="review-queue-heading" className="table-section-title">Review queue</h2>
         {error ? (
-          <div className="p-5" role="alert">
+          <div className="table-state-panel p-4" role="alert">
             <p className="text-sm text-destructive">{error}</p>
             <Button
               className="mt-3"
@@ -260,7 +251,7 @@ export function CatalogDetail({
           </div>
         ) : loading ? (
           <div
-            className="grid gap-2 p-4"
+            className="table-state-panel grid gap-2 p-4"
             aria-label="Loading review queue"
             aria-busy="true"
           >
@@ -269,40 +260,28 @@ export function CatalogDetail({
             ))}
           </div>
         ) : !data?.items.length ? (
-          <EmptyState
+          <div className="table-state-panel"><EmptyState
             icon={<PackageOpen />}
             title="No products in this queue"
             description="Choose another filter or search, or add a product."
             action={
-              <>
-                <Button
-                  variant="outline"
-                  onClick={() =>
-                    setPreferences({
-                      filter: "all",
-                      language,
-                      search: "",
-                      page: 1,
-                    })
-                  }
-                >
+              (filter !== "all" || search) && (
+                <Button variant="outline" onClick={() => setPreferences({
+                  filter: "all", language, search: "", page: 1,
+                })}>
                   Clear filters
                 </Button>
-                <Button onClick={onAddProduct}>
-                  <Plus />
-                  Add product
-                </Button>
-              </>
+              )
             }
-          />
+          /></div>
         ) : (
-          <Table>
+          <Table label="Review queue" className="review-queue-table">
             <TableHeader>
               <TableRow>
                 <TableHead>Product</TableHead>
                 <TableHead>SKU</TableHead>
                 <TableHead>Review status</TableHead>
-                <TableHead>Facts</TableHead>
+                <TableHead data-align="numeric">Facts</TableHead>
                 <TableHead>Updated</TableHead>
               </TableRow>
             </TableHeader>
@@ -311,6 +290,7 @@ export function CatalogDetail({
                 <TableRow key={row.product.id}>
                   <TableCell>
                     <button
+                      type="button"
                       className="product-name-button"
                       onClick={() => onOpenProduct(row.product, language)}
                     >
@@ -325,41 +305,37 @@ export function CatalogDetail({
                       </span>
                     </button>
                   </TableCell>
-                  <TableCell className="font-mono text-xs text-muted-foreground">
-                    {row.product.sku}
+                  <TableCell>
+                    <code>{row.product.sku}</code>
                   </TableCell>
                   <TableCell>
                     <div className="flex flex-wrap gap-1">
                       {row.pendingCount > 0 && (
-                        <Badge variant="outline">
+                        <Badge tone="warning">
                           {row.pendingCount} pending
                         </Badge>
                       )}
                       {row.missingLanguage && (
-                        <Badge variant="outline">
+                        <Badge tone="unavailable">
                           Missing {language.toUpperCase()}
                         </Badge>
                       )}
                       {row.staleContent && (
-                        <Badge variant="outline">
+                        <Badge tone="stale">
                           Stale {language.toUpperCase()}
                         </Badge>
                       )}
                       {!row.pendingCount &&
                         !row.missingLanguage &&
                         !row.staleContent && (
-                          <span className="text-xs text-muted-foreground">
-                            Published
-                          </span>
+                          <Badge tone="success">Published</Badge>
                         )}
                     </div>
                   </TableCell>
-                  <TableCell>
-                    <span className="fact-total">
-                      {row.product.attributes.length} facts
-                    </span>
+                  <TableCell data-align="numeric">
+                    {row.product.attributes.length}
                   </TableCell>
-                  <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
+                  <TableCell className="whitespace-nowrap text-muted-foreground tabular-nums">
                     {new Date(row.product.updatedAt).toLocaleDateString()}
                   </TableCell>
                 </TableRow>
@@ -367,37 +343,13 @@ export function CatalogDetail({
             </TableBody>
           </Table>
         )}
-        {!loading && !error && data && (
-          <div className="collection-table-footer flex items-center justify-between gap-3">
-            <span>
-              {data.totalCount} products · Page {data.page} of{" "}
-              {Math.max(1, data.totalPages)}
-            </span>
-            <div className="flex gap-2">
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={data.page <= 1}
-                onClick={() =>
-                  setPreferences((p) => ({ ...p, page: p.page - 1 }))
-                }
-              >
-                Previous
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={data.page >= data.totalPages}
-                onClick={() =>
-                  setPreferences((p) => ({ ...p, page: p.page + 1 }))
-                }
-              >
-                Next
-              </Button>
-            </div>
-          </div>
+        {!error && data && (
+          <TablePagination label="Review queue pages"
+            summary={loading ? "Loading products…" : `${data.totalCount} ${data.totalCount === 1 ? "product" : "products"}`}
+            page={data.page} totalPages={data.totalPages} busy={loading}
+            onPageChange={(next) => setPreferences((p) => ({ ...p, page: next }))} />
         )}
-      </Card>
+      </section>
     </PageLayout>
   );
 }

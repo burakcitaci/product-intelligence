@@ -8,7 +8,7 @@ import { Check, Pencil, RefreshCw, Sparkles, X } from "lucide-react";
 
 import { PageLayout, SectionHeader } from "@/components/workspace";
 import { PageHeader } from "@/components/page-header";
-import { StatusBadge } from "@/components/status-badge";
+import { draftStatusLabel, StatusBadge } from "@/components/status-badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -46,17 +46,6 @@ type DraftForm = {
   highlights: string;
 };
 
-function labelForStatus(status: number | string) {
-  const value =
-    typeof status === "string"
-      ? status
-      : (["Pending review", "Approved", "Rejected"][status] ??
-        "Pending review");
-  return value === "Pending review" || value === "PendingReview"
-    ? "In review"
-    : value;
-}
-
 export function GroundedText({
   text,
   mappings = [],
@@ -77,7 +66,8 @@ export function GroundedText({
         );
         return match ? (
           <mark
-            className="rounded bg-indigo-100 px-0.5 text-indigo-950 dark:bg-indigo-950 dark:text-indigo-100"
+            className="rounded px-0.5"
+            data-tone="info"
             key={`${part}-${index}`}
           >
             {part}
@@ -158,7 +148,7 @@ export function ProductDetail({
   onCopy: (revision?: number) => void;
   onReload: () => void;
 }) {
-  const pending = draft && labelForStatus(draft.status) === "In review";
+  const pending = draft && draftStatusLabel(draft.status) === "In review";
   return (
     <PageLayout>
       <PageHeader
@@ -206,7 +196,7 @@ export function ProductDetail({
               >
                 <strong>{code === "de" ? "Deutsch" : "English"}</strong>
                 <span className="ml-2 text-xs text-muted-foreground">
-                  {latest ? labelForStatus(latest.status) : "No draft"}
+                  {latest ? draftStatusLabel(latest.status) : "No draft"}
                 </span>
               </button>
             );
@@ -266,14 +256,7 @@ export function ProductDetail({
                       : "English"}
                 </p>
               </div>
-              {draft && (
-                <StatusBadge
-                  status={
-                    labelForStatus(draft.status) as
-                      "In review" | "Approved" | "Rejected"
-                  }
-                />
-              )}
+              {draft && <StatusBadge status={draftStatusLabel(draft.status)} />}
               {draft?.isCurrent && <StatusBadge status="Published" />}
             </div>
             {draft && !editing && (
@@ -375,7 +358,8 @@ export function ProductDetail({
                 {dirty && (
                   <p
                     role="status"
-                    className="rounded border border-amber-300 bg-amber-50 p-2 text-xs text-amber-950"
+                    className="rounded border p-2 text-xs"
+                    data-tone="warning"
                   >
                     Unsaved changes · Save before leaving this draft.
                   </p>

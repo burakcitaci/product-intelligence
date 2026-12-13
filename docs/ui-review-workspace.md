@@ -10,9 +10,9 @@ The catalog page loads an administrator-only server queue, with search, review l
 | Pending review | At least one PendingReview draft in the selected language |
 | Missing language | No approved current/published draft in the selected language; a pending draft does not count as published |
 | Missing facts | The product has no structured attributes |
-| Stale content | The product UpdatedAt is later than the current published draft's generation StartedAt |
+| Stale content | The product UpdatedAt is later than the current published draft's generation StartedAt, or a cited source document was removed or superseded |
 
-Staleness is a conservative timestamp signal for product changes. It does not perform semantic comparison of individual facts or detect reference-document changes. Missing published content is reported as missing language, not stale. Rejected or non-current drafts cannot satisfy the published-language check.
+Staleness uses a timestamp for product changes and stored citation IDs for removed or superseded source documents. It does not compare the text of individual facts or sources. Missing published content is reported as missing language. Rejected or non-current drafts cannot satisfy the published-language check.
 
 Search, language, selected filter and page persist in sessionStorage per account/catalog. They survive opening a product and returning during the browser session. The API clamps pages after a queue shrinks. Opening a row carries the review language into the product page and hydrates that product even if it was outside the initial 100-product fetch. Queue preferences do not publish or mutate products. Refresh re-reads server state; reopening the catalog also refreshes it.
 
@@ -54,7 +54,7 @@ See [acceptance results](evaluation-results-2026-11-04.md) for current verificat
 
 The audit lists generation attempts rather than only saved drafts. Open Model audit to inspect successful, failed, cancelled, queued and running attempts across the product's languages. Choose Failed to inspect errors with their original model/RAG/facts choices and timing. Jobs and generation records belonging to one operation are combined into one row. Requests that produced no content show No draft; successful attempts retain a View draft action and source/parameter audit.
 
-The panel is present even before the first draft exists. Recent generations offers View model audit for failures/cancellations. Status/language filters and pagination are server-backed; refresh is available for older or externally initiated attempts. Historical errors are included from existing data, with standard explanations when only a machine error code was retained. No schema migration is needed for this enhancement.
+The panel is present even before the first draft exists. Recent generations offers View model audit for failures and cancellations. Status and language filters and pagination are server-backed. Refresh is available for older or externally initiated attempts. If a refresh fails, the current result includes its last successful load time. Changing the query removes the prior result from the table. Historical errors are included from existing data, with standard explanations when only a machine error code was retained.
 
 
 ## Confirmation dialogs

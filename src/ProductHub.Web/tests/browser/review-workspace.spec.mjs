@@ -60,18 +60,20 @@ async function mockWorkspace(page) {
       await state.productGate;
     state.calls.push(path);
     const headers = {
-      "access-control-allow-origin": "http://127.0.0.1:5197",
+      "access-control-allow-origin": request.headers().origin ?? "http://127.0.0.1:5197",
       "access-control-allow-credentials": "true",
       "access-control-allow-headers": "content-type,idempotency-key",
       "access-control-allow-methods": "GET,POST,PUT,DELETE,OPTIONS",
     };
     if (method === "OPTIONS") return route.fulfill({ status: 204, headers });
     let value;
+    if (path === "/api/auth/me" && state.signedOut)
+      return route.fulfill({ status: 401, headers });
     if (path === "/api/auth/me")
       value = {
         id: "admin-test",
         displayName: "Acceptance Admin",
-        role: "Admin",
+        role: state.role ?? "Admin",
         email: "admin@example.test",
       };
     else if (path === "/api/catalogs")
@@ -83,45 +85,58 @@ async function mockWorkspace(page) {
           productCount: 1,
         },
       ];
-    else if (path.endsWith("/review-queue")) {
-      const search = (url.searchParams.get("search") ?? "").toLowerCase();
-      const matches = `${product.name} ${product.sku}`
-        .toLowerCase()
-        .includes(search);
-      const language = url.searchParams.get("language");
-      const emptyFilter =
-        url.searchParams.get("filter") === "missing-facts" ||
-        url.searchParams.get("filter") === "stale";
-      const items =
-        matches && !emptyFilter
-          ? [
-              {
-                product,
-                pendingCount: language === "de" ? 1 : 0,
-                missingLanguage: language !== "de",
-                missingFacts: false,
-                staleContent: false,
-              },
-            ]
-          : [];
-      value = {
-        items,
-        counts: {
-          all: matches ? 1 : 0,
-          pending: matches && language === "de" ? 1 : 0,
-          missingLanguage: matches && language !== "de" ? 1 : 0,
-          missingFacts: 0,
-          stale: 0,
+    else if (path.includes("/api/storefront/catalogs/")) {
+      if (state.storefrontGate) await state.storefrontGate;
+      if (state.storefrontError) return route.fulfill({ status: 503, headers });
+      value = url.searchParams.get("language") === "de" ? [{
+        ...product,
+        approvedContent: {
+          title: "Isolierflasche aus Edelstahl",
+          shortDescription: "Fasst 750 ml und hält Getränke warm.",
+          highlights: ["Edelstahl", "750 ml Fassungsvermögen"],
         },
-        page: 1,
-        pageSize: 25,
-        totalPages: items.length ? 1 : 0,
+      }] : [product];
+    } else if (path.endsWith("/review-queue")) {
+      if (state.queueError) return route.fulfill({ status: 503, headers });
+      const search = (url.searchParams.get("search") ?? "").toLowerCase();
+      const language = url.searchParams.get("language");
+      const filter = url.searchParams.get("filter");
+      const all = (state.queueRows ?? [{
+        product,
+        pendingCount: language === "de" ? 1 : 0,
+        missingLanguage: language !== "de",
+        missingFacts: false,
+        staleContent: false,
+      }]).filter(({ product }) =>
+        `${product.name} ${product.sku} ${product.brand}`.toLowerCase().includes(search),
+      );
+      const pending = all.filter((row) => row.pendingCount > 0);
+      const missingLanguage = all.filter((row) => row.missingLanguage);
+      const missingFacts = all.filter((row) => row.missingFacts);
+      const stale = all.filter((row) => row.staleContent);
+      const items = ({ pending, "missing-language": missingLanguage, "missing-facts": missingFacts, stale })[filter] ?? all;
+      const pageSize = 25;
+      const totalPages = Math.ceil(items.length / pageSize);
+      const page = Math.min(Number(url.searchParams.get("page") ?? 1), Math.max(1, totalPages));
+      value = {
+        items: items.slice((page - 1) * pageSize, page * pageSize),
+        counts: {
+          all: all.length,
+          pending: pending.length,
+          missingLanguage: missingLanguage.length,
+          missingFacts: missingFacts.length,
+          stale: stale.length,
+        },
+        page,
+        pageSize,
+        totalPages,
         totalCount: items.length,
       };
     } else if (path === "/api/products")
       value = { items: [product], page: 1, pageSize: 100, totalCount: 1 };
     else if (path === `/api/products/${productId}`) value = product;
     else if (path.endsWith("/generations")) {
+      if (state.auditError) return route.fulfill({ status: 503, headers });
       const attempts = state.attempts ?? [];
       const status = url.searchParams.get("status"),
         language = url.searchParams.get("language");
@@ -352,6 +367,203 @@ async function openProduct(page) {
   ).toBeVisible();
 }
 
+function populateQueue(state) {
+  const names = ["QuietBurr Kaffeemühle", "Trail flask", "Replacement gasket", "Insulated travel mug"];
+  state.queueRows = Array.from({ length: 31 }, (_, index) => {
+    const number = index + 1;
+    const missingFacts = index % 7 === 0;
+    const missingLanguage = index % 5 === 0;
+    return {
+      product: {
+        ...state.product,
+        id: `22222222-2222-2222-2222-${String(number + 100).padStart(12, "0")}`,
+        name: `${names[index % names.length]} ${number}`,
+        sku: `NK-${String(number).padStart(4, "0")}`,
+        brand: "Northwind Equipment",
+        attributes: missingFacts ? [] : state.product.attributes,
+      },
+      missingFacts,
+      missingLanguage,
+      pendingCount: index % 4 === 0 ? 2 : 0,
+      staleContent: !missingLanguage && index % 4 === 1,
+    };
+  });
+}
+
+test("capture the review design with fixture data", async ({ page }, testInfo) => {
+  const directory = process.env.PRODUCTHUB_DESIGN_CAPTURE;
+  test.skip(!directory || testInfo.project.name !== "desktop", "Opt-in design evidence");
+  const state = await mockWorkspace(page);
+  await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+  const capture = async (name) => {
+    await page.evaluate(() => document.fonts.ready);
+    await page.screenshot({ path: `${directory}/${name}.png`, fullPage: true, animations: "disabled" });
+  };
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: /Acceptance Catalog/ })).toBeVisible();
+  await capture("catalogs-1365");
+  await page.goto(`/?catalog=${catalogId}`);
+  await expect(page.getByRole("button", { name: /Acceptance Bottle/ })).toBeVisible();
+  await capture("queue-1365");
+  await page.setViewportSize({ width: 900, height: 900 });
+  await capture("queue-900");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await capture("queue-390");
+  await page.getByRole("button", { name: /Missing facts/ }).click();
+  await expect(page.getByText("No products in this queue")).toBeVisible();
+  await capture("queue-empty-390");
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  await expect(page.getByRole("button", { name: /Acceptance Bottle/ })).toBeVisible();
+  await openProduct(page);
+  await capture("product-review-390");
+  await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+  await capture("product-review-dark-390");
+  populateQueue(state);
+  await page.setViewportSize({ width: 900, height: 900 });
+  await page.goto(`/?catalog=${catalogId}`);
+  await expect(page.getByText("31 products · Page 1 of 2")).toBeVisible();
+  await capture("queue-dense-dark-900");
+  await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+  await capture("queue-dense-900");
+  state.role = "Viewer";
+  await page.goto(`/?catalog=${catalogId}&language=de`);
+  await expect(page.getByRole("heading", { name: "Isolierflasche aus Edelstahl" })).toBeVisible();
+  await capture("storefront-de-900");
+  state.signedOut = true;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  await capture("sign-in-390");
+});
+
+test("review tables share type, contain phone overflow and support keyboard controls", async ({ page }) => {
+  await mockWorkspace(page);
+  await page.setViewportSize({ width: 900, height: 900 });
+  await page.goto(`/?catalog=${catalogId}`);
+  const frame = page.locator('[data-slot="table-container"][aria-label="Review queue"]');
+  const queue = frame.getByRole("table");
+  await expect(queue.getByRole("cell", { name: "AX-900" })).toBeVisible();
+  const title = await page.getByRole("heading", { name: "Acceptance Catalog", exact: true }).boundingBox();
+  const action = await page.getByRole("button", { name: "Add product", exact: true }).boundingBox();
+  expect(Math.abs(title.y + title.height / 2 - action.y - action.height / 2)).toBeLessThan(3);
+  await expect(queue.getByRole("columnheader", { name: "SKU" })).toHaveCSS("font-size", "12px");
+  await expect(queue.getByRole("cell", { name: "AX-900" })).toHaveCSS("font-size", "12px");
+  const standardHeight = await queue.getByRole("row").nth(1).evaluate((row) => row.getBoundingClientRect().height);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect((await page.getByRole("textbox", { name: "Search products…" }).boundingBox()).width).toBeGreaterThan(240);
+  await frame.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(() => frame.evaluate((region) => region.scrollLeft)).toBeGreaterThan(0);
+  await expect(frame).toHaveCSS("outline-width", "2px");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+
+  await page.setViewportSize({ width: 900, height: 900 });
+  await openProduct(page);
+  const drafts = page.getByRole("region", { name: "Draft history", exact: true }).getByRole("table");
+  const titleColumn = drafts.getByRole("columnheader", { name: "Title", exact: true });
+  await expect(titleColumn).toHaveCSS("font-size", "12px");
+  const compactHeight = await drafts.getByRole("row").nth(1).evaluate((row) => row.getBoundingClientRect().height);
+  expect(compactHeight).toBeLessThan(standardHeight);
+  await titleColumn.getByRole("button").press("Enter");
+  await expect(titleColumn).toHaveAttribute("aria-sort", "ascending");
+  const columns = page.getByRole("button", { name: "Columns", exact: true });
+  await columns.press("Enter");
+  await page.getByRole("menuitemcheckbox", { name: "Version" }).press("Enter");
+  await expect(drafts.getByRole("columnheader", { name: "Version" })).toHaveCount(0);
+  await expect(columns).toBeFocused();
+  await drafts.getByRole("checkbox", { name: "Select Kapazität 750 ml" }).press("Space");
+  await expect(page.getByRole("region", { name: "Selected rows actions" })).toContainText("1 selected");
+  await expect(page.getByRole("heading", { name: "Kapazität 1000 ml", exact: true })).toBeVisible();
+  await drafts.getByRole("button", { name: "Kapazität 750 ml", exact: true }).press("Enter");
+  await expect(page.getByRole("heading", { name: "Kapazität 750 ml", exact: true })).toBeVisible();
+});
+
+test("queue keeps the server page on refresh and distinguishes an error from an empty filter", async ({ page }) => {
+  const state = await mockWorkspace(page);
+  populateQueue(state);
+  await page.goto(`/?catalog=${catalogId}`);
+  const next = page.getByRole("button", { name: "Page 2", exact: true });
+  await next.click();
+  await expect(next).toHaveAttribute("aria-current", "page");
+  await expect(page.getByText("31 products · Page 2 of 2")).toBeVisible();
+  await page.getByRole("button", { name: "Refresh queue" }).click();
+  await expect(page.getByText("31 products · Page 2 of 2")).toBeVisible();
+  state.queueError = true;
+  await page.getByRole("button", { name: "Refresh queue" }).click();
+  await expect(page.getByRole("alert")).toContainText("Could not load the review queue");
+  await expect(page.getByText("No products in this queue")).toHaveCount(0);
+  state.queueError = false;
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await expect(page.getByText("31 products · Page 2 of 2")).toBeVisible();
+  await page.getByRole("textbox", { name: "Search products…" }).fill("no matching products");
+  await expect(page.getByText("No products in this queue")).toBeVisible();
+  await expect(page.getByText("0 products · Page 1 of 1")).toBeVisible();
+});
+
+test("storefront distinguishes localized loading, published copy and a load error", async ({ page }) => {
+  const state = await mockWorkspace(page);
+  state.role = "Viewer";
+  let release;
+  state.storefrontGate = new Promise((resolve) => { release = resolve; });
+  await page.goto(`/?catalog=${catalogId}&language=de`);
+  await expect(page.getByLabel("Produkte werden geladen…")).toBeVisible();
+  await expect(page.getByText("Keine Produkte verfügbar")).toHaveCount(0);
+  release();
+  await expect(page.getByRole("heading", { name: "Isolierflasche aus Edelstahl" })).toBeVisible();
+  await page.getByRole("button", { name: "EN", exact: true }).click();
+  await expect(page.getByText("English description missing")).toBeVisible();
+  state.storefrontError = true;
+  await page.getByRole("button", { name: "DE", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("Could not load published products");
+  await expect(page.getByText("Keine Produkte verfügbar")).toHaveCount(0);
+});
+
+test("rendered status text, search boundary and focus ring contrast in light and dark", async ({ page }, testInfo) => {
+  const state = await mockWorkspace(page);
+  populateQueue(state);
+  await page.goto(`/?catalog=${catalogId}`);
+  const search = page.getByRole("textbox", { name: "Search products…" });
+  await expect(page.getByText("31 products · Page 1 of 2")).toBeVisible();
+  await search.focus();
+  await expect(search).toHaveCSS("outline-width", "2px");
+  for (const colorScheme of ["light", "dark"]) {
+    await page.emulateMedia({ colorScheme });
+    const measurements = await search.evaluate((input) => {
+      function luminance(color) {
+        const [red, green, blue] = color.match(/[\d.]+/g).map((value) => {
+          const channel = Number(value) / 255;
+          return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+        });
+        return red * 0.2126 + green * 0.7152 + blue * 0.0722;
+      }
+      function contrast(first, second) {
+        const a = luminance(first), b = luminance(second);
+        return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+      }
+      const style = getComputedStyle(input);
+      const surface = getComputedStyle(document.body).backgroundColor;
+      const pairs = [
+        ["supporting", contrast(getComputedStyle(document.querySelector(".table-scope")).color, surface), 4.5],
+        ["control", contrast(style.borderColor, surface), 3],
+        ["focus", contrast(style.outlineColor, surface), 3],
+      ];
+      for (const tone of ["success", "warning", "unavailable", "stale"]) {
+        const badgeStyle = getComputedStyle(document.querySelector(`[data-tone="${tone}"]`));
+        pairs.push([tone, contrast(badgeStyle.color, badgeStyle.backgroundColor), 4.5]);
+      }
+      return pairs;
+    });
+    for (const [label, ratio, threshold] of measurements) {
+      expect(ratio, `${colorScheme} ${label}`).toBeGreaterThanOrEqual(threshold);
+    }
+    await testInfo.attach(`contrast-${colorScheme}`, {
+      body: JSON.stringify(Object.fromEntries(measurements.map(([label, ratio]) => [label, Number(ratio.toFixed(2))]))),
+      contentType: "application/json",
+    });
+  }
+});
+
 test("saved version comparison exposes numeric edits and keyboard controls", async ({
   page,
 }) => {
@@ -563,7 +775,7 @@ test("deep-link loading uses the shared workspace instead of legacy UI", async (
 
 test("failed attempts appear in model audit even when no draft was created", async ({
   page,
-}) => {
+}, testInfo) => {
   const state = await mockWorkspace(page);
   state.drafts = [];
   state.jobs = [
@@ -633,6 +845,18 @@ test("failed attempts appear in model audit even when no draft was created", asy
   await expect(
     audit.getByText("product-description-v4", { exact: true }),
   ).toBeVisible();
+  state.auditError = true;
+  await audit.getByRole("button", { name: "Refresh audit" }).click();
+  await expect(audit.getByRole("alert")).toContainText("Showing results last loaded");
+  await expect(audit.getByText("4d45883b", { exact: true })).toBeVisible();
+  const directory = process.env.PRODUCTHUB_DESIGN_CAPTURE;
+  if (directory && testInfo.project.name === "desktop") {
+    await page.evaluate(() => document.fonts.ready);
+    await page.screenshot({ path: `${directory}/model-audit-stale-1365.png`, fullPage: true, animations: "disabled" });
+  }
+  await audit.getByLabel("Audit status", { exact: true }).selectOption("succeeded");
+  await expect(audit.getByRole("alert")).toContainText("Could not load model audit");
+  await expect(audit.getByText("4d45883b", { exact: true })).toHaveCount(0);
 });
 
 test("flagged approval uses a shadcn alert dialog and acknowledges only on explicit approval", async ({

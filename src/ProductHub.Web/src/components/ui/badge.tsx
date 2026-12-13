@@ -10,7 +10,7 @@ const badgeVariants = cva(
       variant: {
         default: "border-transparent bg-primary text-primary-foreground",
         secondary: "border-transparent bg-secondary text-secondary-foreground",
-        destructive: "border-transparent bg-destructive text-white",
+        destructive: "border-transparent bg-destructive text-destructive-foreground",
         outline: "text-foreground",
       },
     },
@@ -18,15 +18,19 @@ const badgeVariants = cva(
   },
 );
 
+export type StatusTone = "success" | "warning" | "critical" | "info" | "unknown" | "stale" | "unavailable";
+
 function Badge({
   className,
   variant,
+  tone,
   ...props
-}: React.ComponentProps<"span"> & VariantProps<typeof badgeVariants>) {
+}: React.ComponentProps<"span"> & VariantProps<typeof badgeVariants> & { tone?: StatusTone }) {
   return (
     <span
       data-slot="badge"
-      className={cn(badgeVariants({ variant }), className)}
+      data-tone={tone}
+      className={cn(badgeVariants({ variant: tone ? "outline" : variant }), className)}
       {...props}
     />
   );

@@ -293,6 +293,10 @@ New generations use an explicit output schema and audit temperature, seed, and o
 
 New drafts now include expandable claim/evidence review with saved source snapshots. Sparse evidence permits zero to five highlights and explicit warnings. Flagged drafts require authenticated human acknowledgement before approval/publication. This is conservative review assistance, not automated fact verification. Apply migration 20261104110000_AddDraftClaimReview. See [claim review documentation](docs/architecture/generation-and-rag.md#claim-review-and-saved-evidence).
 
+## Frontend contributions
+
+Use the [ProductHub design system](docs/design-system.md) when changing workspace or storefront UI. It defines shared tokens, layout, tables, status meanings and the checks for changes to those patterns.
+
 ## Review queue and version comparison
 
 Catalogs now offer server-backed filters for pending review, missing published language, missing source facts and stale published content. Search, language and pagination persist while navigating within a browser session. Counts cover the whole matching catalog, including products beyond the first 100.
