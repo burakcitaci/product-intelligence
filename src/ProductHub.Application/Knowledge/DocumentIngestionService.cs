@@ -34,12 +34,28 @@ public sealed class DocumentIngestionService(
         );
         await store.AddAsync(document, cancellationToken);
         await store.SaveChangesAsync(cancellationToken);
+        return await ProcessAsync(document.Id, command.Content, cancellationToken);
+    }
+
+    public async Task<DocumentDto> ProcessAsync(
+        Guid documentId,
+        byte[] content,
+        CancellationToken cancellationToken
+    )
+    {
+        var document =
+            await store.GetAsync(documentId, cancellationToken)
+            ?? throw new NotFoundException("Document was not found.");
+        if (document.Status != ProductHub.Domain.Knowledge.DocumentIngestionStatus.Pending)
+            throw new ConflictException("Only pending documents can be processed.");
         try
         {
+            document.SetProcessingStage("Extracting");
+            await store.SaveChangesAsync(cancellationToken);
             var extracted = await extractor.ExtractAsync(
-                command.FileName,
-                command.ContentType,
-                command.Content,
+                document.FileName,
+                document.ContentType,
+                content,
                 cancellationToken
             );
             var chunks = Chunk(
@@ -47,6 +63,8 @@ public sealed class DocumentIngestionService(
                 settings.Value.ChunkSize,
                 settings.Value.ChunkOverlap
             );
+            document.SetProcessingStage("Embedding");
+            await store.SaveChangesAsync(cancellationToken);
             var generated = await embeddings.GenerateAsync(chunks, cancellationToken);
             if (generated.Count != chunks.Count)
                 throw new DocumentIngestionException(
@@ -56,6 +74,7 @@ public sealed class DocumentIngestionService(
             document.RecordExtractionVersion(
                 $"local-extractor-v1/chunk-v1/{settings.Value.ChunkSize}/{settings.Value.ChunkOverlap}"
             );
+            document.SetProcessingStage("Indexing");
             document.PrepareChunks(chunks);
             await store.AddChunksAsync(document.Chunks, cancellationToken);
             await vectors.UpsertAsync(
@@ -183,7 +202,7 @@ public sealed class DocumentIngestionService(
         return result;
     }
 
-    private void Validate(IngestDocumentCommand command)
+    public void Validate(IngestDocumentCommand command)
     {
         var errors = new Dictionary<string, string[]>();
         if (command.ProductId == Guid.Empty)
@@ -232,7 +251,8 @@ public sealed class DocumentIngestionService(
             x.Sha256,
             x.ExtractionVersion,
             x.SupersededByDocumentId,
-            x.SupersededAt
+            x.SupersededAt,
+            x.ProcessingStage
         );
 }
 

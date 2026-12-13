@@ -44,68 +44,96 @@ internal sealed class CatalogRepository(ProductHubDbContext dbContext) : ICatalo
         CancellationToken ct
     )
     {
-        var query = dbContext.Products.AsNoTracking().Where(p => p.CatalogId == catalogId);
-        if (search.Length > 0)
+        var pattern = search.Trim().ToLowerInvariant();
+        var query = dbContext.Database.SqlQuery<QueueSummary>(
+            $"""
+            SELECT p.Id, p.Sku,
+                (SELECT COUNT(*) FROM ContentDrafts d WHERE d.ProductId = p.Id AND d.Language = {language} AND d.Status = N'PendingReview') AS PendingCount,
+                CAST(CASE WHEN EXISTS (SELECT 1 FROM ContentDrafts d WHERE d.ProductId = p.Id AND d.Language = {language} AND d.IsCurrent = 1 AND d.Status = N'Approved') THEN 0 ELSE 1 END AS bit) AS MissingLanguage,
+                CAST(CASE WHEN EXISTS (SELECT 1 FROM OPENJSON(p.Attributes)) THEN 0 ELSE 1 END AS bit) AS MissingFacts,
+                CAST(CASE WHEN EXISTS (
+                    SELECT 1 FROM ContentDrafts d JOIN AiGenerations g ON g.Id = d.GenerationId
+                    WHERE d.ProductId = p.Id AND d.Language = {language} AND d.IsCurrent = 1 AND d.Status = N'Approved'
+                      AND (p.UpdatedAt > g.StartedAt OR EXISTS (
+                          SELECT 1 FROM OPENJSON(COALESCE(g.RetrievedSourcesJson, N'[]'))
+                              WITH (DocumentId uniqueidentifier '$.DocumentId') evidence
+                          LEFT JOIN KnowledgeDocuments kd ON kd.Id = evidence.DocumentId
+                          WHERE kd.Id IS NULL OR kd.SupersededByDocumentId IS NOT NULL
+                      ))
+                ) THEN 1 ELSE 0 END AS bit) AS StaleContent
+            FROM Products p
+            WHERE p.CatalogId = {catalogId}
+              AND ({pattern} = N'' OR CHARINDEX({pattern}, LOWER(p.Name)) > 0 OR CHARINDEX({pattern}, LOWER(p.Sku)) > 0 OR CHARINDEX({pattern}, LOWER(p.Brand)) > 0)
+            """
+        );
+        var counts =
+            await query
+                .GroupBy(x => 1)
+                .Select(group => new ReviewQueueCounts(
+                    group.Count(),
+                    group.Count(x => x.PendingCount > 0),
+                    group.Count(x => x.MissingLanguage),
+                    group.Count(x => x.MissingFacts),
+                    group.Count(x => x.StaleContent)
+                ))
+                .SingleOrDefaultAsync(ct)
+            ?? new ReviewQueueCounts(0, 0, 0, 0, 0);
+        var filtered = filter switch
         {
-            var term = search.ToLowerInvariant();
-            query = query.Where(p =>
-                p.Name.ToLower().Contains(term)
-                || p.Sku.ToLower().Contains(term)
-                || p.Brand.ToLower().Contains(term)
-            );
-        }
-        // Counts cover the complete matching catalog, not a pre-truncated product page.
-        // Converted JSON attributes require hydration for the missing-facts count.
-        var products = await query.OrderBy(p => p.Sku).ThenBy(p => p.Id).ToArrayAsync(ct);
-        var summaries = await dbContext
-            .ContentDrafts.AsNoTracking()
-            .Join(query, d => d.ProductId, p => p.Id, (d, p) => d)
-            .Join(
-                dbContext.AiGenerations,
-                d => d.GenerationId,
-                g => g.Id,
-                (d, g) => new { Draft = d, Generation = g }
-            )
-            .Where(x => x.Draft.Language == language)
-            .Select(x => new
-            {
-                x.Draft.ProductId,
-                x.Draft.Status,
-                x.Draft.IsCurrent,
-                x.Generation.StartedAt,
-            })
+            "pending" => query.Where(x => x.PendingCount > 0),
+            "missing-language" => query.Where(x => x.MissingLanguage),
+            "missing-facts" => query.Where(x => x.MissingFacts),
+            "stale" => query.Where(x => x.StaleContent),
+            _ => query,
+        };
+        var total = await filtered.CountAsync(ct);
+        page = Math.Min(page, Math.Max(1, (int)Math.Ceiling(total / (double)pageSize)));
+        var keys = await filtered
+            .OrderBy(x => x.Sku)
+            .ThenBy(x => x.Id)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
             .ToArrayAsync(ct);
-        var byProduct = summaries.ToLookup(d => d.ProductId);
-        var rows = products
-            .Select(p =>
+        var ids = keys.Select(x => x.Id).ToArray();
+        var products = await dbContext
+            .Products.AsNoTracking()
+            .Where(p => ids.Contains(p.Id))
+            .ToDictionaryAsync(p => p.Id, ct);
+        var rows = keys.Select(key =>
             {
-                var drafts = byProduct[p.Id].ToArray();
-                var current = drafts
-                    .Where(d => d.IsCurrent && d.Status == ContentDraftStatus.Approved)
-                    .ToArray();
-                var dto = new ProductDto(
-                    p.Id,
-                    p.Sku,
-                    p.Name,
-                    p.Brand,
-                    p.CatalogId,
-                    p.CategoryId,
-                    p.Attributes.Select(a => new ProductAttributeData(a.Name, a.Value, a.Unit))
-                        .ToArray(),
-                    p.CreatedAt,
-                    p.UpdatedAt,
-                    Convert.ToBase64String(p.RowVersion)
-                );
+                var p = products[key.Id];
                 return new ReviewQueueRow(
-                    dto,
-                    drafts.Count(d => d.Status == ContentDraftStatus.PendingReview),
-                    current.Length == 0,
-                    p.Attributes.Count == 0,
-                    current.Any(d => p.UpdatedAt > d.StartedAt)
+                    new ProductDto(
+                        p.Id,
+                        p.Sku,
+                        p.Name,
+                        p.Brand,
+                        p.CatalogId,
+                        p.CategoryId,
+                        p.Attributes.Select(a => new ProductAttributeData(a.Name, a.Value, a.Unit))
+                            .ToArray(),
+                        p.CreatedAt,
+                        p.UpdatedAt,
+                        Convert.ToBase64String(p.RowVersion)
+                    ),
+                    key.PendingCount,
+                    key.MissingLanguage,
+                    key.MissingFacts,
+                    key.StaleContent
                 );
             })
             .ToArray();
-        return ReviewQueue.Select(rows, filter, page, pageSize);
+        return new(rows, counts, total, page, pageSize);
+    }
+
+    private sealed class QueueSummary
+    {
+        public Guid Id { get; set; }
+        public string Sku { get; set; } = "";
+        public int PendingCount { get; set; }
+        public bool MissingLanguage { get; set; }
+        public bool MissingFacts { get; set; }
+        public bool StaleContent { get; set; }
     }
 
     public Task SaveChangesAsync(CancellationToken cancellationToken) =>

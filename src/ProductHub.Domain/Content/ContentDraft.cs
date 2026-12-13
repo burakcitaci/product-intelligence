@@ -47,6 +47,9 @@ public sealed class ContentDraft
     public ContentDraftStatus Status { get; private set; }
     public DateTimeOffset CreatedAt { get; private set; }
     public Guid GenerationId { get; private set; }
+    public Guid? SourceDraftId { get; private set; }
+    public int Version { get; private set; } = 1;
+    public List<ContentDraftRevision> Revisions { get; private set; } = [];
     public string? ClaimReviewJson { get; private set; }
 
     public void RecordClaimReview(string json) => ClaimReviewJson = json;
@@ -80,6 +83,7 @@ public sealed class ContentDraft
         if (Status != ContentDraftStatus.PendingReview)
             throw new InvalidOperationException("Only pending drafts can be approved.");
         Status = ContentDraftStatus.Approved;
+        Version++;
     }
 
     public void UpdateContent(
@@ -91,6 +95,7 @@ public sealed class ContentDraft
     {
         if (Status != ContentDraftStatus.PendingReview)
             throw new InvalidOperationException("Only pending drafts can be edited.");
+        EnsureHistory();
         var materialized = highlights.Select(x => Required(x, nameof(highlights), 300)).ToList();
         if (materialized.Count > 5)
             throw new ArgumentException("At most five highlights are allowed.", nameof(highlights));
@@ -98,6 +103,7 @@ public sealed class ContentDraft
         ShortDescription = Required(shortDescription, nameof(shortDescription), 500);
         LongDescription = Required(longDescription, nameof(longDescription), 8000);
         Highlights = materialized;
+        Version++;
     }
 
     public void Reject()
@@ -106,6 +112,7 @@ public sealed class ContentDraft
             throw new InvalidOperationException("Only pending or approved drafts can be rejected.");
         Status = ContentDraftStatus.Rejected;
         IsCurrent = false;
+        Version++;
     }
 
     public void MarkCurrent()
@@ -113,9 +120,49 @@ public sealed class ContentDraft
         if (Status != ContentDraftStatus.Approved)
             throw new InvalidOperationException("Only approved drafts can be current.");
         IsCurrent = true;
+        Version++;
     }
 
-    public void UnmarkCurrent() => IsCurrent = false;
+    public void UnmarkCurrent()
+    {
+        IsCurrent = false;
+        Version++;
+    }
+
+    public void RecordRevision(string origin, string? authorId)
+    {
+        Revisions.Add(
+            new(
+                Version,
+                DateTimeOffset.UtcNow,
+                origin,
+                authorId,
+                Title,
+                ShortDescription,
+                LongDescription,
+                Highlights.ToArray()
+            )
+        );
+    }
+
+    public void SetSourceDraft(Guid draftId) => SourceDraftId = draftId;
+
+    private void EnsureHistory()
+    {
+        if (Revisions.Count == 0)
+            Revisions.Add(
+                new(
+                    Version,
+                    CreatedAt,
+                    "Legacy",
+                    null,
+                    Title,
+                    ShortDescription,
+                    LongDescription,
+                    Highlights.ToArray()
+                )
+            );
+    }
 
     private static string Required(string value, string parameter, int maxLength)
     {
@@ -126,3 +173,14 @@ public sealed class ContentDraft
         return value;
     }
 }
+
+public sealed record ContentDraftRevision(
+    int Version,
+    DateTimeOffset SavedAt,
+    string Origin,
+    string? AuthorId,
+    string Title,
+    string ShortDescription,
+    string LongDescription,
+    string[] Highlights
+);

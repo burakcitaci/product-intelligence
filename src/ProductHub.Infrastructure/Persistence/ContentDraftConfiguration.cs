@@ -22,11 +22,38 @@ internal sealed class ContentDraftConfiguration : IEntityTypeConfiguration<Conte
             .OnDelete(DeleteBehavior.Cascade);
         builder
             .HasOne<AiGeneration>()
-            .WithOne()
-            .HasForeignKey<ContentDraft>(x => x.GenerationId)
+            .WithMany()
+            .HasForeignKey(x => x.GenerationId)
             .OnDelete(DeleteBehavior.NoAction);
         builder.Property(x => x.Language).HasMaxLength(10).IsUnicode(false).IsRequired();
         builder.Property(x => x.ClaimReviewJson).HasColumnType("nvarchar(max)");
+        builder.Property(x => x.Version).HasDefaultValue(1).IsConcurrencyToken();
+        builder
+            .Property(x => x.Revisions)
+            .HasColumnType("nvarchar(max)")
+            .HasDefaultValueSql("N'[]'")
+            .HasConversion(
+                value => JsonSerializer.Serialize(value, JsonOptions),
+                value =>
+                    JsonSerializer.Deserialize<List<ContentDraftRevision>>(value, JsonOptions)
+                    ?? new()
+            )
+            .Metadata.SetValueComparer(
+                new ValueComparer<List<ContentDraftRevision>>(
+                    (left, right) =>
+                        JsonSerializer.Serialize(left, JsonOptions)
+                        == JsonSerializer.Serialize(right, JsonOptions),
+                    value =>
+                        JsonSerializer
+                            .Serialize(value, JsonOptions)
+                            .GetHashCode(StringComparison.Ordinal),
+                    value =>
+                        JsonSerializer.Deserialize<List<ContentDraftRevision>>(
+                            JsonSerializer.Serialize(value, JsonOptions),
+                            JsonOptions
+                        )!
+                )
+            );
         builder.Property(x => x.Title).HasMaxLength(200).IsRequired();
         builder.Property(x => x.ShortDescription).HasMaxLength(500).IsRequired();
         builder.Property(x => x.LongDescription).HasMaxLength(8000).IsRequired();
@@ -57,7 +84,7 @@ internal sealed class ContentDraftConfiguration : IEntityTypeConfiguration<Conte
                 )
             );
         builder.HasIndex(x => new { x.ProductId, x.CreatedAt });
-        builder.HasIndex(x => x.GenerationId).IsUnique();
+        builder.HasIndex(x => x.GenerationId);
         builder
             .HasIndex(x => new { x.ProductId, x.Language })
             .IsUnique()

@@ -17,6 +17,7 @@ public sealed class ProductHubDbContext(DbContextOptions<ProductHubDbContext> op
     public DbSet<GenerationJob> GenerationJobs => Set<GenerationJob>();
     public DbSet<AiGeneration> AiGenerations => Set<AiGeneration>();
     public DbSet<KnowledgeDocument> KnowledgeDocuments => Set<KnowledgeDocument>();
+    public DbSet<DocumentIngestionJob> DocumentIngestionJobs => Set<DocumentIngestionJob>();
     public DbSet<DocumentChunk> DocumentChunks => Set<DocumentChunk>();
     public DbSet<AgentWorkflow> AgentWorkflows => Set<AgentWorkflow>();
     public DbSet<AppUser> AppUsers => Set<AppUser>();

@@ -32,5 +32,6 @@ public interface IContentGenerationStore
     );
     Task AddGenerationAsync(AiGeneration generation, CancellationToken cancellationToken);
     Task AddDraftAsync(ContentDraft draft, CancellationToken cancellationToken);
+    Task PublishAsync(ContentDraft draft, CancellationToken cancellationToken);
     Task SaveChangesAsync(CancellationToken cancellationToken);
 }

@@ -15,7 +15,7 @@ Requests do not expose EF/domain entities. Errors use RFC 9457-compatible Proble
 
 The generation record is committed before the remote model call, so no SQL transaction remains open during inference. After successful inference, the draft and completed metadata are committed together by one EF `SaveChanges` transaction. Failures update the existing generation record where possible.
 
-A unique `(ProductId, IdempotencyKey)` index serializes repeated requests. A completed request returns its existing draft; an in-progress or failed request returns conflict. Process termination can leave an `InProgress` row, deliberately favoring duplicate prevention over automatic replay. Operational recovery is manual in M2; a later background worker may reconcile stale rows.
+A unique `(ProductId, IdempotencyKey)` index serializes repeated requests. A completed request returns its original generated draft. Durable generation jobs use leases and reconcile interrupted attempts on restart. See [generation jobs](generation-jobs.md) for recovery behavior.
 
 ## M3 retrieval flow
 
@@ -50,3 +50,19 @@ Approve and reject are explicit command endpoints. Approval requires a pending d
 Catalog is a first-class aggregate used to group related products. The API exposes catalog creation/listing and accepts an optional catalog filter on product listing. New UI-created products always carry the selected catalog ID; application validation prevents references to unknown catalogs. Existing pre-catalog products remain valid with a null catalog ID for migration compatibility.
 
 Development startup applies pending migrations and inserts an idempotent, varied sample set. Production environments never receive sample data automatically.
+
+## Draft revisions and publication
+
+Drafts carry a version token. The UI supplies that version for edits, approval, rejection, and publication. Stale versions return HTTP 409 and database concurrency checks also protect requests that overlap. Older API clients can omit the version, retaining database protection for overlapping writes.
+
+Approval and publication are explicit. Approval alone keeps a draft unpublished. The approve command accepts `publish: true` to combine the actions. Publication clears the previous version and publishes the replacement inside one serializable SQL transaction. Content edits retain immutable snapshots with their author and origin. Legacy drafts gain their initial snapshot on their first edit. Copying or restoring creates a pending draft linked to the original generation, reassesses its evidence, and resets warning acknowledgements.
+
+The paginated draft workspace returns content and generation metadata together. The review queue performs filtering, counts, and pagination in SQL. Staleness covers changed product facts and cited documents that have been superseded or removed.
+
+## Document processing and comparisons
+
+The UI submits uploads to `POST /api/document-jobs`. The original bytes and a pending document are committed together. A leased worker performs extraction, embedding, and indexing across browser navigation and reloads. Failed processing can be retried through the document's retry endpoint. Completed jobs release their uploaded bytes. Legacy failed uploads require re-upload because their original bytes were never retained. The synchronous document endpoint remains available to existing clients.
+
+The Comparisons tab queues two to four model/retrieval variants. Product identity, selected facts, retrieved evidence, prompt version, and sampling options are captured before all jobs are committed together. Source and product revisions are checked during capture. Reusing a comparison's idempotency key returns its existing jobs. Each result appears in generation audit and draft history. Source impact lists published descriptions citing a document and can queue replacement drafts using their previous settings.
+
+`GET /api/generation/readiness` reports the configured generation models installed in Ollama, embedding availability, and Qdrant health using bounded checks.

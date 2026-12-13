@@ -62,7 +62,7 @@ public sealed class ContentGenerationService(
             command.IdempotencyKey,
             options.Provider,
             selectedModel,
-            options.PromptVersion,
+            command.FrozenOptions?.PromptVersion ?? options.PromptVersion,
             NormalizeLanguage(command.Language),
             retrievalMode switch
             {
@@ -79,9 +79,9 @@ public sealed class ContentGenerationService(
             JsonSerializer.Serialize(
                 new GenerationParametersDto(
                     GeneratedContentContract.Version,
-                    options.Temperature,
-                    options.Seed,
-                    options.MaxOutputTokens
+                    command.FrozenOptions?.Temperature ?? options.Temperature,
+                    command.FrozenOptions is null ? options.Seed : command.FrozenOptions.Seed,
+                    command.FrozenOptions?.MaxOutputTokens ?? options.MaxOutputTokens
                 )
             )
         );
@@ -102,7 +102,7 @@ public sealed class ContentGenerationService(
             IReadOnlyList<KnowledgeSearchResult> knowledge = [];
             if (useRag)
             {
-                if (knowledgeSearch is null)
+                if (knowledgeSearch is null && command.FrozenKnowledge is null)
                 {
                     generation.RecordRetrievalFailure(0, "rag-not-configured");
                     throw new ContentGenerationException(
@@ -121,15 +121,17 @@ public sealed class ContentGenerationService(
                                 : []
                         )
                     );
-                    knowledge = await knowledgeSearch.SearchAsync(
-                        new SearchKnowledgeQuery(
-                            query[..Math.Min(query.Length, 2000)],
-                            command.TopK,
-                            product.Id,
-                            retrievalMode
-                        ),
-                        cancellationToken
-                    );
+                    knowledge =
+                        command.FrozenKnowledge
+                        ?? await knowledgeSearch!.SearchAsync(
+                            new SearchKnowledgeQuery(
+                                query[..Math.Min(query.Length, 2000)],
+                                command.TopK,
+                                product.Id,
+                                retrievalMode
+                            ),
+                            cancellationToken
+                        );
                     retrieval.Stop();
                     if (knowledge.Count == 0)
                     {
@@ -161,7 +163,7 @@ public sealed class ContentGenerationService(
                         ))
                         .ToArray();
                     generation.RecordRetrieval(
-                        retrieval.ElapsedMilliseconds,
+                        command.FrozenRetrievalDurationMs ?? retrieval.ElapsedMilliseconds,
                         knowledge.Count,
                         knowledge.Select(x => x.DocumentId).Distinct().Count(),
                         JsonSerializer.Serialize(sources)
@@ -186,27 +188,29 @@ public sealed class ContentGenerationService(
                     );
                 }
             }
-            var context = new ProductContentContext(
-                product.Sku,
-                product.Name,
-                product.Brand,
-                command.IncludeFacts
-                    ? product
-                        .Attributes.Select(x => new ProductFact(x.Name, x.Value, x.Unit))
-                        .ToArray()
-                    : [],
-                knowledge
-                    .Select(x => new GroundingExcerpt(
-                        x.Citation,
-                        x.Text,
-                        x.DocumentId,
-                        x.ChunkId,
-                        x.DocumentRevision,
-                        x.ChunkRevision
-                    ))
-                    .ToArray(),
-                command.IncludeFacts
-            );
+            var context =
+                command.FrozenContext
+                ?? new ProductContentContext(
+                    product.Sku,
+                    product.Name,
+                    product.Brand,
+                    command.IncludeFacts
+                        ? product
+                            .Attributes.Select(x => new ProductFact(x.Name, x.Value, x.Unit))
+                            .ToArray()
+                        : [],
+                    knowledge
+                        .Select(x => new GroundingExcerpt(
+                            x.Citation,
+                            x.Text,
+                            x.DocumentId,
+                            x.ChunkId,
+                            x.DocumentRevision,
+                            x.ChunkRevision
+                        ))
+                        .ToArray(),
+                    command.IncludeFacts
+                );
             if (progress is not null)
                 await progress("Generating", cancellationToken);
             var generated = await generator.GenerateAsync(
@@ -215,9 +219,9 @@ public sealed class ContentGenerationService(
                     generation.Language,
                     generation.PromptVersion,
                     generation.Model,
-                    options.Temperature,
-                    options.Seed,
-                    options.MaxOutputTokens
+                    command.FrozenOptions?.Temperature ?? options.Temperature,
+                    command.FrozenOptions is null ? options.Seed : command.FrozenOptions.Seed,
+                    command.FrozenOptions?.MaxOutputTokens ?? options.MaxOutputTokens
                 ),
                 cancellationToken
             );
@@ -239,6 +243,7 @@ public sealed class ContentGenerationService(
                 JsonSerializer.Serialize(ClaimReview.Assess(generated, context))
             );
             generation.Complete(generated.InputTokens, generated.OutputTokens);
+            draft.RecordRevision("AI", null);
             await store.AddDraftAsync(draft, cancellationToken);
             await store.SaveChangesAsync(cancellationToken);
             return Map(draft);
@@ -291,12 +296,15 @@ public sealed class ContentGenerationService(
         bool approve,
         CancellationToken cancellationToken,
         bool acknowledgeWarnings = false,
-        string? reviewerId = null
+        string? reviewerId = null,
+        int? version = null,
+        bool publish = false
     )
     {
         var draft =
             await store.GetDraftForUpdateAsync(draftId, cancellationToken)
             ?? throw new NotFoundException($"Draft '{draftId}' was not found.");
+        CheckVersion(draft, version);
         try
         {
             if (approve)
@@ -325,13 +333,6 @@ public sealed class ContentGenerationService(
                     }
                 }
                 draft.Approve();
-                var siblings = await store.ListDraftsForUpdateAsync(
-                    draft.ProductId,
-                    draft.Language,
-                    cancellationToken
-                );
-                if (!siblings.Any(x => x.IsCurrent))
-                    draft.MarkCurrent();
             }
             else
                 draft.Reject();
@@ -340,21 +341,25 @@ public sealed class ContentGenerationService(
         {
             throw new ConflictException("Draft cannot be reviewed from its current status.");
         }
-        await store.SaveChangesAsync(cancellationToken);
+        if (approve && publish)
+            await store.PublishAsync(draft, cancellationToken);
+        else
+            await store.SaveChangesAsync(cancellationToken);
         return Map(draft);
     }
 
     public async Task<ContentDraftDto> SetCurrentAsync(
         Guid draftId,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        int? version = null
     )
     {
         var draft =
             await store.GetDraftForUpdateAsync(draftId, cancellationToken)
             ?? throw new NotFoundException($"Draft '{draftId}' was not found.");
+        CheckVersion(draft, version);
         if (draft.Status != ContentDraftStatus.Approved)
-            throw new ConflictException("Only approved drafts can be made current.");
-
+            throw new ConflictException("Only approved drafts can be published.");
         if (draft.ClaimReviewJson is not null)
         {
             var review = JsonSerializer.Deserialize<ClaimReviewReport>(draft.ClaimReviewJson)!;
@@ -363,18 +368,8 @@ public sealed class ContentGenerationService(
                     "Review warnings must be acknowledged before publishing."
                 );
         }
-        var siblings = await store.ListDraftsForUpdateAsync(
-            draft.ProductId,
-            draft.Language,
-            cancellationToken
-        );
-        if (draft.IsCurrent)
-            return Map(draft);
-        foreach (var sibling in siblings.Where(x => x.IsCurrent))
-            sibling.UnmarkCurrent();
-        await store.SaveChangesAsync(cancellationToken);
-        draft.MarkCurrent();
-        await store.SaveChangesAsync(cancellationToken);
+        if (!draft.IsCurrent)
+            await store.PublishAsync(draft, cancellationToken);
         return Map(draft);
     }
 
@@ -390,6 +385,7 @@ public sealed class ContentGenerationService(
         var draft =
             await store.GetDraftForUpdateAsync(draftId, cancellationToken)
             ?? throw new NotFoundException($"Draft '{draftId}' was not found.");
+        CheckVersion(draft, command.Version);
         try
         {
             draft.UpdateContent(
@@ -401,27 +397,98 @@ public sealed class ContentGenerationService(
         }
         catch (InvalidOperationException)
         {
-            throw new ConflictException("Only pending drafts can be edited.");
-        }
-        if (draft.ClaimReviewJson is not null)
-        {
-            var original = JsonSerializer.Deserialize<ClaimReviewReport>(draft.ClaimReviewJson)!;
-            draft.RecordClaimReview(
-                JsonSerializer.Serialize(
-                    ClaimReview.Assess(
-                        new(
-                            draft.Title,
-                            draft.ShortDescription,
-                            draft.LongDescription,
-                            draft.Highlights
-                        ),
-                        original.Context
-                    )
-                )
+            throw new ConflictException(
+                "Only pending drafts can be edited. Create an editable copy of a reviewed draft."
             );
         }
+        Reassess(draft, draft.ClaimReviewJson);
+        draft.RecordRevision("Edit", command.AuthorId);
         await store.SaveChangesAsync(cancellationToken);
         return Map(draft);
+    }
+
+    public async Task<IReadOnlyList<ContentDraftRevision>> GetRevisionsAsync(
+        Guid id,
+        CancellationToken ct
+    )
+    {
+        var draft =
+            await store.GetDraftAsync(id, ct)
+            ?? throw new NotFoundException("Draft was not found.");
+        return draft.Revisions.Count > 0
+            ? draft.Revisions.OrderByDescending(r => r.Version).ToArray()
+            :
+            [
+                new(
+                    draft.Version,
+                    draft.CreatedAt,
+                    "Legacy",
+                    null,
+                    draft.Title,
+                    draft.ShortDescription,
+                    draft.LongDescription,
+                    draft.Highlights.ToArray()
+                ),
+            ];
+    }
+
+    public async Task<ContentDraftDto> CopyAsync(
+        Guid id,
+        int? revision,
+        string? authorId,
+        CancellationToken ct
+    )
+    {
+        var source =
+            await store.GetDraftAsync(id, ct)
+            ?? throw new NotFoundException("Draft was not found.");
+        var content = revision is null
+            ? null
+            : (await GetRevisionsAsync(id, ct)).SingleOrDefault(r => r.Version == revision)
+                ?? throw new NotFoundException("Revision was not found.");
+        var copy = ContentDraft.Create(
+            source.ProductId,
+            source.Language,
+            content?.Title ?? source.Title,
+            content?.ShortDescription ?? source.ShortDescription,
+            content?.LongDescription ?? source.LongDescription,
+            content?.Highlights ?? source.Highlights.ToArray(),
+            source.GenerationId
+        );
+        copy.SetSourceDraft(source.Id);
+        Reassess(copy, source.ClaimReviewJson);
+        copy.RecordRevision(revision is null ? "Copy" : "Restore", authorId);
+        await store.AddDraftAsync(copy, ct);
+        await store.SaveChangesAsync(ct);
+        return Map(copy);
+    }
+
+    private static void CheckVersion(ContentDraft draft, int? expected)
+    {
+        if (expected.HasValue && expected.Value != draft.Version)
+            throw new ConflictException(
+                "This draft changed in another session. Reload it before saving or reviewing."
+            );
+    }
+
+    private static void Reassess(ContentDraft draft, string? reviewJson)
+    {
+        if (reviewJson is null)
+            return;
+        var context = JsonSerializer.Deserialize<ClaimReviewReport>(reviewJson)!.Context;
+        draft.RecordClaimReview(
+            JsonSerializer.Serialize(
+                ClaimReview.Assess(
+                    new(
+                        draft.Title,
+                        draft.ShortDescription,
+                        draft.LongDescription,
+                        draft.Highlights
+                    ),
+                    context
+                )
+            )
+        );
     }
 
     public async Task<AiGenerationMetadataDto> GetGenerationMetadataAsync(
@@ -489,7 +556,7 @@ public sealed class ContentGenerationService(
             throw new ValidationException(errors);
     }
 
-    private static RetrievalMode ResolveRetrievalMode(GenerateDraftCommand command) =>
+    public static RetrievalMode ResolveRetrievalMode(GenerateDraftCommand command) =>
         command.RetrievalMode?.Trim().ToLowerInvariant() switch
         {
             "graph" => RetrievalMode.Graph,
@@ -537,7 +604,7 @@ public sealed class ContentGenerationService(
 
     private static string NormalizeLanguage(string language) => language.Trim().ToLowerInvariant();
 
-    private static ContentDraftDto Map(ContentDraft draft) =>
+    public static ContentDraftDto Map(ContentDraft draft) =>
         new(
             draft.Id,
             draft.ProductId,
@@ -552,7 +619,9 @@ public sealed class ContentGenerationService(
             draft.GenerationId,
             draft.ClaimReviewJson is null
                 ? null
-                : JsonSerializer.Deserialize<ClaimReviewReport>(draft.ClaimReviewJson)
+                : JsonSerializer.Deserialize<ClaimReviewReport>(draft.ClaimReviewJson),
+            draft.Version,
+            draft.SourceDraftId
         );
 }
 

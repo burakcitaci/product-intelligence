@@ -8,6 +8,7 @@ namespace ProductHub.Api.Controllers;
 [ApiController, Authorize(Roles = "Admin"), Route("api")]
 public sealed class KnowledgeController(
     DocumentIngestionService ingestion,
+    IDocumentIngestionQueue queue,
     KnowledgeSearchService search
 ) : ControllerBase
 {
@@ -27,6 +28,27 @@ public sealed class KnowledgeController(
         );
         return CreatedAtAction(nameof(GetDocument), new { id = document.Id }, document);
     }
+
+    [HttpPost("document-jobs"), Consumes("multipart/form-data"), RequestSizeLimit(10 * 1024 * 1024)]
+    public async Task<ActionResult<DocumentDto>> Enqueue(
+        IFormFile file,
+        [FromForm] Guid productId,
+        CancellationToken ct
+    )
+    {
+        await using var stream = file.OpenReadStream();
+        using var buffer = new MemoryStream();
+        await stream.CopyToAsync(buffer, ct);
+        var document = await queue.EnqueueAsync(
+            new(productId, file.FileName, file.ContentType, buffer.ToArray()),
+            ct
+        );
+        return AcceptedAtAction(nameof(GetDocument), new { id = document.Id }, document);
+    }
+
+    [HttpPost("products/{productId:guid}/documents/{id:guid}/retry")]
+    public Task<DocumentDto> Retry(Guid productId, Guid id, CancellationToken ct) =>
+        queue.RetryAsync(productId, id, ct);
 
     [HttpGet("documents/{id:guid}")]
     public Task<DocumentDto> GetDocument(Guid id, CancellationToken ct) =>

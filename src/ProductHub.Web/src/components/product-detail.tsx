@@ -1,3 +1,4 @@
+import { RevisionHistory } from "@/components/revision-history";
 import { DraftComparison } from "@/components/draft-comparison";
 import {
   EvidenceReview,
@@ -35,6 +36,7 @@ type DraftView = {
   highlights: string[];
   status: number | string;
   isCurrent: boolean;
+  version: number;
   createdAt: string;
 };
 type DraftForm = {
@@ -115,6 +117,8 @@ export function ProductDetail({
   onFormChange,
   onSaveDraft,
   onReview,
+  onCopy,
+  onReload,
 }: {
   dirty?: boolean;
   draftAudits?: Record<
@@ -150,13 +154,11 @@ export function ProductDetail({
   onCancelEdit: () => void;
   onFormChange: (form: DraftForm) => void;
   onSaveDraft: () => void;
-  onReview: (action: "approve" | "reject") => void;
+  onReview: (action: "approve" | "approve-publish" | "reject") => void;
+  onCopy: (revision?: number) => void;
+  onReload: () => void;
 }) {
   const pending = draft && labelForStatus(draft.status) === "In review";
-  const version = draft
-    ? languageDrafts.length -
-      languageDrafts.findIndex((item) => item.id === draft.id)
-    : 0;
   return (
     <PageLayout>
       <PageHeader
@@ -258,7 +260,7 @@ export function ProductDetail({
                 <h2 className="font-semibold">AI draft</h2>
                 <p className="text-xs text-muted-foreground">
                   {draft
-                    ? `Version ${version}`
+                    ? `Draft ${draft.id.slice(0, 8)} · Revision ${draft.version}`
                     : language === "de"
                       ? "German"
                       : "English"}
@@ -268,13 +270,11 @@ export function ProductDetail({
                 <StatusBadge
                   status={
                     labelForStatus(draft.status) as
-                      | "In review"
-                      | "Approved"
-                      | "Rejected"
+                      "In review" | "Approved" | "Rejected"
                   }
                 />
               )}
-              {draft?.isCurrent && <StatusBadge status="Current" />}
+              {draft?.isCurrent && <StatusBadge status="Published" />}
             </div>
             {draft && !editing && (
               <div className="flex flex-wrap gap-2">
@@ -312,6 +312,13 @@ export function ProductDetail({
                       <Check />
                       Approve
                     </Button>
+                    <Button
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => onReview("approve-publish")}
+                    >
+                      Approve and publish
+                    </Button>
                   </>
                 )}
               </div>
@@ -326,9 +333,9 @@ export function ProductDetail({
                     size="sm"
                     variant="outline"
                     disabled={busy || generating}
-                    onClick={onNewDraft}
+                    onClick={onReload}
                   >
-                    Retry
+                    Reload latest
                   </Button>
                 </AlertDescription>
               </Alert>
@@ -458,6 +465,12 @@ export function ProductDetail({
                     </li>
                   ))}
                 </ul>
+                <RevisionHistory
+                  key={`${draft.id}:${draft.version}`}
+                  draft={draft}
+                  busy={busy}
+                  onCopy={onCopy}
+                />
                 <DraftComparison
                   key={draft.id}
                   selected={draft}

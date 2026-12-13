@@ -34,9 +34,16 @@ public static class DependencyInjection
         services.AddScoped<IProductRepository, ProductRepository>();
         services.AddScoped<ICatalogRepository, CatalogRepository>();
         services.AddScoped<IContentGenerationStore, ContentGenerationStore>();
-        services.AddScoped<IGenerationAuditReader, ProductHub.Infrastructure.Content.GenerationAuditReader>();
-        services.AddScoped<IGenerationJobService, ProductHub.Infrastructure.Content.GenerationJobService>();
+        services.AddScoped<
+            IGenerationAuditReader,
+            ProductHub.Infrastructure.Content.GenerationAuditReader
+        >();
+        services.AddScoped<
+            IGenerationJobService,
+            ProductHub.Infrastructure.Content.GenerationJobService
+        >();
         services.AddScoped<IKnowledgeDocumentStore, KnowledgeDocumentStore>();
+        services.AddScoped<IDocumentIngestionQueue, DocumentIngestionQueue>();
         services.AddScoped<IAgentWorkflowStore, AgentWorkflowStore>();
         services
             .AddOptions<AiSettings>()

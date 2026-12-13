@@ -1,7 +1,25 @@
-import { ConfirmationProvider, useConfirmation } from "@/components/confirmation-provider";
+import { SourceFactsDialog } from "@/components/source-facts-dialog";
+import { GenerationExperiments } from "@/components/generation-experiments";
+import { GenerationDialog } from "@/components/generation-dialog";
+import { API, ApiError, request } from "@/lib/api";
+import type {
+  Attribute,
+  Catalog,
+  Product,
+  Draft,
+  Generation,
+  KnowledgeDocument,
+  DraftHistoryRow,
+  DraftForm,
+  CurrentUser,
+  StorefrontProduct,
+} from "@/lib/contracts";
+import {
+  ConfirmationProvider,
+  useConfirmation,
+} from "@/components/confirmation-provider";
 import { useGenerationJobs, jobIsActive } from "@/hooks/use-generation-jobs";
-import { KnowledgeDocuments, documentIsReady, type KnowledgeDocumentView } from "@/components/knowledge-documents";
-import { GenerationPresets } from "@/components/generation-presets";
+import { type KnowledgeDocumentView } from "@/components/knowledge-documents";
 import { GenerationAudit } from "@/components/generation-audit";
 import { GenerationProgress } from "@/components/generation-progress";
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -35,7 +53,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { GenerationSettings, type RetrievalMode } from "@/components/generation-settings";
+import { type RetrievalMode } from "@/components/generation-settings";
 import { DataTable } from "@/components/data-table";
 import { AppShell } from "@/components/app-shell";
 import { CatalogOverview } from "@/components/catalog-overview";
@@ -50,117 +68,6 @@ import "./auth.css";
 import "./admin.css";
 import "./workspace.css";
 
-const API =
-  import.meta.env.VITE_API_URL ??
-  `${window.location.protocol}//${window.location.hostname}:5099`;
-const AI_MODELS = ["qwen3:8b", "llama3.1:8b"] as const;
-type Attribute = { name: string; value: string; unit?: string };
-type Catalog = {
-  id: string;
-  name: string;
-  description: string;
-  productCount: number;
-};
-type Product = {
-  id: string;
-  sku: string;
-  name: string;
-  brand: string;
-  catalogId?: string;
-  categoryId?: string;
-  attributes: Attribute[];
-  updatedAt: string;
-  rowVersion: string;
-};
-type Draft = {
-  review?: import("@/components/evidence-review").ClaimReviewReport | null;
-  id: string;
-  productId: string;
-  language: string;
-  title: string;
-  shortDescription: string;
-  longDescription: string;
-  highlights: string[];
-  status: number | string;
-  isCurrent: boolean;
-  createdAt: string;
-  generationId: string;
-};
-type Generation = {
-  id: string;
-  provider: string;
-  model: string;
-  promptVersion: string;
-  durationMs?: number;
-  inputTokens?: number;
-  outputTokens?: number;
-  correlationId: string;
-  startedAt: string;
-  completedAt?: string;
-  status: string;
-  errorCode?: string;
-  groundingMode: string;
-  retrievalMode?: RetrievalMode;
-  includeFacts?: boolean;
-  requestedTopK?: number;
-  retrievalStatus: string;
-  retrievalDurationMs?: number;
-  retrievedChunkCount: number;
-  retrievedDocumentCount: number;
-  retrievalSources: { documentId: string; fileName: string; citation: string; score: number; graphHops?: number | null; graphPath?: string[] | null; documentRevision?: string | null; chunkRevision?: string | null; retrievalVersion?: string | null; denseCandidateCount?: number; lexicalCandidateCount?: number; graphRevision?: string | null; graphCacheHit?: boolean | null; graphConcepts?: string[] | null }[];
-  retrievalErrorCode?: string;
-};
-type KnowledgeDocument = KnowledgeDocumentView & {
-  id: string;
-  productId: string;
-  fileName: string;
-  status: number | string;
-  chunkCount: number;
-};
-type DraftHistoryRow = {
-  draft: Draft;
-  version: string;
-  title: string;
-  createdAt: string;
-  status: string;
-};
-type DraftForm = {
-  title: string;
-  shortDescription: string;
-  longDescription: string;
-  highlights: string;
-};
-type CurrentUser = {
-  id: string;
-  email: string;
-  displayName: string;
-  role: "Admin" | "User";
-};
-type StorefrontProduct = Product & {
-  approvedContent?: {
-    title: string;
-    shortDescription: string;
-    longDescription: string;
-    highlights: string[];
-    language: string;
-  };
-};
-
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${API}${path}`, {
-    ...init,
-    credentials: "include",
-    headers: { "Content-Type": "application/json", ...init?.headers },
-  });
-  if (!response.ok) {
-    const problem = await response.json().catch(() => null);
-    throw new Error(
-      problem?.detail ?? `${response.status} ${response.statusText}`,
-    );
-  }
-  if (response.status === 204) return undefined as T;
-  return response.json();
-}
 const statusName = (status: Draft["status"]) =>
   typeof status === "string"
     ? status
@@ -168,63 +75,63 @@ const statusName = (status: Draft["status"]) =>
 const statusClass = (status: Draft["status"]) =>
   statusName(status).toLowerCase().replace(" ", "-");
 
-const parseAttributes = (value: string): Attribute[] =>
-  value
-    .split("\n")
-    .map<Attribute | null>((line) => {
-      const separator = line.indexOf(":");
-      if (separator < 1) return null;
-      const name = line.slice(0, separator).trim();
-      const remainder = line.slice(separator + 1).trim();
-      const unitSeparator = remainder.lastIndexOf("|");
-      const attributeValue = (
-        unitSeparator >= 0 ? remainder.slice(0, unitSeparator) : remainder
-      ).trim();
-      const unit = unitSeparator >= 0 ? remainder.slice(unitSeparator + 1).trim() : "";
-      return name && attributeValue
-        ? { name, value: attributeValue, ...(unit ? { unit } : {}) }
-        : null;
-    })
-    .filter((item): item is Attribute => item !== null);
-
-const formatAttributes = (attributes: Attribute[]) =>
-  attributes
-    .map(
-      (attribute) =>
-        `${attribute.name}: ${attribute.value}${attribute.unit ? ` | ${attribute.unit}` : ""}`,
-    )
-    .join("\n");
-
 function App() {
   const confirm = useConfirmation();
   const [currentUser, setCurrentUser] = useState<
     CurrentUser | null | undefined
   >(undefined);
   const [catalogs, setCatalogs] = useState<Catalog[]>([]);
-  const [catalogId, setCatalogId] = useState(() => new URLSearchParams(location.search).get("catalog") ?? "");
+  const [catalogId, setCatalogId] = useState(
+    () => new URLSearchParams(location.search).get("catalog") ?? "",
+  );
   const [products, setProducts] = useState<Product[]>([]);
-  const [selectedId, setSelectedId] = useState(() => new URLSearchParams(location.search).get("product") ?? "");
+  const [selectedId, setSelectedId] = useState(
+    () => new URLSearchParams(location.search).get("product") ?? "",
+  );
   const [drafts, setDrafts] = useState<Draft[]>([]);
-  const [draftId, setDraftId] = useState("");
+  const [draftId, setDraftId] = useState(
+    () => new URLSearchParams(location.search).get("draft") ?? "",
+  );
+  const [draftPage, setDraftPage] = useState(1);
+  const [draftPages, setDraftPages] = useState(0);
   const [draftTab, setDraftTab] = useState("history");
-  const [generations, setGenerations] = useState<Record<string, Generation>>({});
-  const [language, setLanguage] = useState<"de" | "en">(() => new URLSearchParams(location.search).get("language") === "en" ? "en" : "de");
+  const [generations, setGenerations] = useState<Record<string, Generation>>(
+    {},
+  );
+  const [language, setLanguage] = useState<"de" | "en">(() =>
+    new URLSearchParams(location.search).get("language") === "en" ? "en" : "de",
+  );
   const [busy, setBusy] = useState(false);
 
   const [loadingCatalogs, setLoadingCatalogs] = useState(false);
   const [loadingProducts, setLoadingProducts] = useState(false);
   const [loadingDrafts, setLoadingDrafts] = useState(false);
   const [error, setError] = useState("");
-  const [dialog, setDialog] = useState<"catalog" | "product" | "facts" | "generate" | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string[]>>({});
+  const reportError = (error: unknown) => {
+    setError(
+      [
+        (error as Error).message,
+        ...(error instanceof ApiError
+          ? Object.values(error.fields).flat()
+          : []),
+      ].join(" "),
+    );
+    setFieldErrors(error instanceof ApiError ? error.fields : {});
+  };
+  const [dialog, setDialog] = useState<
+    "catalog" | "product" | "facts" | "generate" | null
+  >(null);
   const [retrievalMode, setRetrievalMode] = useState<RetrievalMode>("None");
   const [includeFacts, setIncludeFacts] = useState(true);
-  const useRag = retrievalMode !== "None";
   const [topK, setTopK] = useState(5);
-  const [model, setModel] = useState<(typeof AI_MODELS)[number]>(AI_MODELS[0]);
-  const [knowledgeDocuments, setKnowledgeDocuments] = useState<KnowledgeDocument[]>([]);
-  const hasReadyKnowledge = knowledgeDocuments.some(documentIsReady);
+  const [model, setModel] = useState("");
+  const [knowledgeDocuments, setKnowledgeDocuments] = useState<
+    KnowledgeDocument[]
+  >([]);
   const [knowledgeFile, setKnowledgeFile] = useState<File | null>(null);
   const [editingDraft, setEditingDraft] = useState(false);
+  const [editVersion, setEditVersion] = useState<number>();
   const [draftForm, setDraftForm] = useState<DraftForm>({
     title: "",
     shortDescription: "",
@@ -236,54 +143,163 @@ function App() {
     sku: "",
     name: "",
     brand: "",
-    attributes: "Material: Stainless steel\nColor: Forest green",
+    attributes: [] as Attribute[],
   });
   const [addAnotherProduct, setAddAnotherProduct] = useState(false);
   const [sourceFactsForm, setSourceFactsForm] = useState({
     name: "",
     brand: "",
-    attributes: "",
+    attributes: [] as Attribute[],
   });
   const activeCatalog = catalogs.find((x) => x.id === catalogId);
   const selected = products.find((p) => p.id === selectedId);
   const languageDrafts = useMemo(
-    () => drafts.filter((d) => d.productId === selectedId && d.language.toLowerCase() === language),
+    () =>
+      drafts.filter(
+        (d) =>
+          d.productId === selectedId && d.language.toLowerCase() === language,
+      ),
     [drafts, language, selectedId],
   );
   const draft =
     languageDrafts.find((d) => d.id === draftId) ?? languageDrafts[0];
-  const dirty = Boolean(editingDraft && draft && (draftForm.title !== draft.title || draftForm.shortDescription !== draft.shortDescription || draftForm.longDescription !== draft.longDescription || draftForm.highlights !== draft.highlights.join("\n")));
-  const canLeaveDraft = async () => !dirty || await confirm({ title: "Discard unsaved changes?", description: "Your edits to this draft have not been saved. Discard them to continue, or keep editing.", actionLabel: "Discard changes", cancelLabel: "Keep editing", destructive: true });
-  const navigate = async (action: () => void) => { if (await canLeaveDraft()) { setEditingDraft(false); action(); } };
+  const dirty = Boolean(
+    editingDraft &&
+    draft &&
+    (draftForm.title !== draft.title ||
+      draftForm.shortDescription !== draft.shortDescription ||
+      draftForm.longDescription !== draft.longDescription ||
+      draftForm.highlights !== draft.highlights.join("\n")),
+  );
+  const canLeaveDraft = async () =>
+    !dirty ||
+    (await confirm({
+      title: "Discard unsaved changes?",
+      description:
+        "Your edits to this draft have not been saved. Discard them to continue, or keep editing.",
+      actionLabel: "Discard changes",
+      cancelLabel: "Keep editing",
+      destructive: true,
+    }));
+  const pushNavigation = useRef(false);
+  const navigate = async (action: () => void) => {
+    if (await canLeaveDraft()) {
+      pushNavigation.current = true;
+      setEditingDraft(false);
+      action();
+    }
+  };
   useEffect(() => {
     if (!dirty) return;
-    const protect = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+    const protect = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
     window.addEventListener("beforeunload", protect);
     return () => window.removeEventListener("beforeunload", protect);
   }, [dirty]);
+  const historyIndex = useRef(0);
+  const ignorePop = useRef(false);
+  const restoringUrl = useRef(false);
+  useEffect(() => {
+    historyIndex.current = history.state?.productHubIndex ?? 0;
+    history.replaceState(
+      { ...history.state, productHubIndex: historyIndex.current },
+      "",
+    );
+  }, []);
   useEffect(() => {
     const url = new URL(location.href);
-    for (const [key, value] of [["catalog", catalogId], ["product", selectedId], ["language", language]]) {
-      if (value) url.searchParams.set(key, value); else url.searchParams.delete(key);
+    for (const [key, value] of [
+      ["catalog", catalogId],
+      ["product", selectedId],
+      ["language", language],
+      ["draft", draftId],
+    ]) {
+      if (value) url.searchParams.set(key, value);
+      else url.searchParams.delete(key);
     }
-    history.replaceState(null, "", url);
-  }, [catalogId, selectedId, language]);
+    if (restoringUrl.current) {
+      restoringUrl.current = false;
+      return;
+    }
+    if (url.href !== location.href) {
+      if (pushNavigation.current) {
+        historyIndex.current++;
+        history.pushState({ productHubIndex: historyIndex.current }, "", url);
+      } else
+        history.replaceState(
+          { productHubIndex: historyIndex.current },
+          "",
+          url,
+        );
+      pushNavigation.current = false;
+    }
+  }, [catalogId, selectedId, language, draftId]);
   useEffect(() => {
-    if (currentUser?.role !== "Admin" || !selectedId || !catalogId || products.some(product => product.id === selectedId)) return;
+    const restore = async (event: PopStateEvent) => {
+      if (ignorePop.current) {
+        ignorePop.current = false;
+        return;
+      }
+      const target = event.state?.productHubIndex ?? 0;
+      if (!(await canLeaveDraft())) {
+        ignorePop.current = true;
+        history.go(historyIndex.current - target);
+        return;
+      }
+      historyIndex.current = target;
+      restoringUrl.current = true;
+      const query = new URLSearchParams(location.search);
+      setEditingDraft(false);
+      setCatalogId(query.get("catalog") ?? "");
+      setSelectedId(query.get("product") ?? "");
+      setLanguage(query.get("language") === "en" ? "en" : "de");
+      setDraftId(query.get("draft") ?? "");
+    };
+    window.addEventListener("popstate", restore);
+    return () => window.removeEventListener("popstate", restore);
+  }, [dirty]);
+  useEffect(() => {
+    if (
+      currentUser?.role !== "Admin" ||
+      !selectedId ||
+      !catalogId ||
+      products.some((product) => product.id === selectedId)
+    )
+      return;
     let disposed = false;
-    request<Product>(`/api/products/${encodeURIComponent(selectedId)}`).then(product => {
-      if (disposed) return;
-      if (product.catalogId !== catalogId) { setSelectedId(""); setError("This product is not in the selected catalog."); return; }
-      setProducts(items => [product, ...items.filter(item => item.id !== product.id)]);
-    }).catch(error => { if (!disposed) { setSelectedId(""); setError((error as Error).message); } });
-    return () => { disposed = true; };
+    request<Product>(`/api/products/${encodeURIComponent(selectedId)}`)
+      .then((product) => {
+        if (disposed) return;
+        if (product.catalogId !== catalogId) {
+          setSelectedId("");
+          setError("This product is not in the selected catalog.");
+          return;
+        }
+        setProducts((items) => [
+          product,
+          ...items.filter((item) => item.id !== product.id),
+        ]);
+      })
+      .catch((error) => {
+        if (!disposed) {
+          setSelectedId("");
+          setError((error as Error).message);
+        }
+      });
+    return () => {
+      disposed = true;
+    };
   }, [selectedId, catalogId, currentUser?.role, products]);
   const loadCatalogs = async () => {
     setLoadingCatalogs(true);
     try {
       const data = await request<Catalog[]>("/api/catalogs");
       setCatalogs(data);
-      setCatalogId((id) => id && data.some((catalog) => catalog.id === id) ? id : "");
+      setCatalogId((id) =>
+        id && data.some((catalog) => catalog.id === id) ? id : "",
+      );
     } finally {
       setLoadingCatalogs(false);
     }
@@ -300,21 +316,29 @@ function App() {
     }
   };
   const draftRequest = useRef(0);
-  const loadDrafts = async (productId: string) => {
+  const loadDrafts = async (productId: string, page = draftPage) => {
+    const requestedDraftId = new URLSearchParams(location.search).get("draft");
     const requestId = ++draftRequest.current;
     setLoadingDrafts(true);
     try {
-      const data = await request<Draft[]>(`/api/products/${productId}/drafts`);
+      const data = await request<{
+        items: Draft[];
+        generations: Record<string, Generation>;
+        page: number;
+        totalPages: number;
+      }>(
+        `/api/products/${productId}/draft-workspace?page=${page}&pageSize=25${requestedDraftId ? `&draftId=${encodeURIComponent(requestedDraftId)}` : ""}`,
+      );
       if (requestId !== draftRequest.current) return;
-      setDrafts(data);
-      setGenerations({});
-      setDraftId((id) => data.some((x) => x.id === id) ? id : (data[0]?.id ?? ""));
-      const metadata = await Promise.allSettled(data.map(async (item) => {
-        const run = await request<Generation>(`/api/drafts/${item.id}/generation`);
-        return [item.id, run] as const;
-      }));
-      if (requestId !== draftRequest.current) return;
-      setGenerations(Object.fromEntries(metadata.filter((result): result is PromiseFulfilledResult<readonly [string, Generation]> => result.status === "fulfilled").map((result) => result.value)));
+      setDrafts(data.items);
+      setGenerations(data.generations);
+      setDraftPage(data.page);
+      setDraftPages(data.totalPages);
+      setDraftId((id) =>
+        data.items.some((item) => item.id === (requestedDraftId || id))
+          ? requestedDraftId || id
+          : (data.items[0]?.id ?? ""),
+      );
     } finally {
       if (requestId === draftRequest.current) setLoadingDrafts(false);
     }
@@ -335,49 +359,105 @@ function App() {
   useEffect(() => {
     if (currentUser?.role === "Admin" && selectedId)
       loadDrafts(selectedId).catch((e) => setError(e.message));
-  }, [selectedId, currentUser?.role]);
+  }, [selectedId, currentUser?.role, draftPage]);
   useEffect(() => {
-    setDraftId(id => drafts.some(draft => draft.id === id && draft.productId === selectedId && draft.language.toLowerCase() === language) ? id : "");
+    setDraftId((id) =>
+      drafts.some(
+        (draft) =>
+          draft.id === id &&
+          draft.productId === selectedId &&
+          draft.language.toLowerCase() === language,
+      )
+        ? id
+        : "",
+    );
     setEditingDraft(false);
   }, [language, selectedId]);
   useEffect(() => setEditingDraft(false), [draft?.id]);
 
   const workspaceRef = useRef({ productId: selectedId, editing: editingDraft });
-  useEffect(() => { workspaceRef.current = { productId: selectedId, editing: editingDraft }; }, [selectedId, editingDraft]);
-  const { jobs, connectionError: jobConnectionError, enqueue, cancel: cancelJob } = useGenerationJobs(API, currentUser?.role === "Admin" ? selectedId : "", (job) => {
-    if (workspaceRef.current.productId === job.productId) {
-      void loadDrafts(job.productId).then(() => {
-        const current = workspaceRef.current;
-        if (job.draftId && !current.editing && current.productId === job.productId) setDraftId(job.draftId);
-      }).catch(error => toast.error((error as Error).message));
-    }
-    toast.success("Draft generated and ready for review");
-  });
+  useEffect(() => {
+    workspaceRef.current = { productId: selectedId, editing: editingDraft };
+  }, [selectedId, editingDraft]);
+  const {
+    jobs,
+    connectionError: jobConnectionError,
+    enqueue,
+    cancel: cancelJob,
+  } = useGenerationJobs(
+    API,
+    currentUser?.role === "Admin" ? selectedId : "",
+    (job) => {
+      if (workspaceRef.current.productId === job.productId) {
+        void loadDrafts(job.productId, 1)
+          .then(() => {
+            const current = workspaceRef.current;
+            if (
+              job.draftId &&
+              !current.editing &&
+              current.productId === job.productId
+            )
+              setDraftId(job.draftId);
+          })
+          .catch((error) => toast.error((error as Error).message));
+      }
+      toast.success("Draft generated and ready for review");
+    },
+  );
   const generating = jobs.some(jobIsActive);
   const loadKnowledgeDocuments = async (productId: string) => {
     setKnowledgeDocuments(
-      await request<KnowledgeDocument[]>(`/api/products/${productId}/documents`),
+      await request<KnowledgeDocument[]>(
+        `/api/products/${productId}/documents`,
+      ),
     );
   };
   const openGenerate = async () => {
     if (!selected) return;
     setDialog("generate");
     setError("");
+    setFieldErrors({});
     try {
       await loadKnowledgeDocuments(selected.id);
     } catch (e) {
-      setError((e as Error).message);
+      reportError(e);
     }
   };
+  useEffect(() => {
+    if (
+      !selectedId ||
+      !knowledgeDocuments.some(
+        (document) =>
+          document.status === 0 ||
+          String(document.status).toLowerCase() === "pending",
+      )
+    )
+      return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      request<KnowledgeDocument[]>(`/api/products/${selectedId}/documents`, {
+        signal: controller.signal,
+      })
+        .then(setKnowledgeDocuments)
+        .catch((error) => {
+          if (!controller.signal.aborted) toast.error(error.message);
+        });
+    }, 1500);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [selectedId, knowledgeDocuments]);
   const uploadKnowledge = async () => {
     if (!selected || !knowledgeFile) return;
     setBusy(true);
     setError("");
+    setFieldErrors({});
     try {
       const data = new FormData();
       data.append("file", knowledgeFile);
       data.append("productId", selected.id);
-      const response = await fetch(`${API}/api/documents`, {
+      const response = await fetch(`${API}/api/document-jobs`, {
         method: "POST",
         credentials: "include",
         body: data,
@@ -390,17 +470,26 @@ function App() {
       setKnowledgeFile(null);
       toast.success("Knowledge document uploaded");
     } catch (e) {
-      setError((e as Error).message);
+      reportError(e);
       toast.error("Knowledge upload failed");
     } finally {
       setBusy(false);
     }
   };
   const deleteKnowledge = async (document: KnowledgeDocumentView) => {
-    if (!selected || !await confirm({ title: "Remove knowledge source?", description: `Remove ${document.fileName} from this product’s knowledge? Existing draft evidence snapshots will be retained.`, actionLabel: "Remove source", destructive: true }))
+    if (
+      !selected ||
+      !(await confirm({
+        title: "Remove knowledge source?",
+        description: `Remove ${document.fileName} from this product’s knowledge? Existing draft evidence snapshots will be retained.`,
+        actionLabel: "Remove source",
+        destructive: true,
+      }))
+    )
       return;
     setBusy(true);
     setError("");
+    setFieldErrors({});
     try {
       await request<void>(
         `/api/products/${selected.id}/documents/${document.id}`,
@@ -409,55 +498,106 @@ function App() {
       await loadKnowledgeDocuments(selected.id);
       toast.success("Knowledge document removed");
     } catch (e) {
-      setError((e as Error).message);
+      reportError(e);
       toast.error("Could not remove document");
     } finally {
       setBusy(false);
     }
   };
-  const supersedeKnowledge = async (documentId: string, replacementDocumentId: string) => {
+  const supersedeKnowledge = async (
+    documentId: string,
+    replacementDocumentId: string,
+  ) => {
     if (!selected) return;
-    setBusy(true); setError("");
+    setBusy(true);
+    setError("");
+    setFieldErrors({});
     try {
-      await request(`/api/products/${selected.id}/documents/${documentId}/supersede`, { method: "POST", body: JSON.stringify({ replacementDocumentId }) });
+      await request(
+        `/api/products/${selected.id}/documents/${documentId}/supersede`,
+        { method: "POST", body: JSON.stringify({ replacementDocumentId }) },
+      );
       await loadKnowledgeDocuments(selected.id);
-      toast.success("Old source superseded; future retrieval uses active revisions");
-    } catch (error) { setError((error as Error).message); }
-    finally { setBusy(false); }
+      toast.success(
+        "Old source superseded; future retrieval uses active revisions",
+      );
+    } catch (error) {
+      setError((error as Error).message);
+    } finally {
+      setBusy(false);
+    }
   };
   const generate = async () => {
     if (!selected || generating) return;
-    setBusy(true); setError("");
+    setBusy(true);
+    setError("");
+    setFieldErrors({});
     try {
       await enqueue({ language, retrievalMode, includeFacts, topK, model });
       setDialog(null);
       toast.success("Generation queued");
-    } catch (error) { setError((error as Error).message); toast.error("Could not queue generation"); }
-    finally { setBusy(false); }
+    } catch (error) {
+      setError((error as Error).message);
+      toast.error("Could not queue generation");
+    } finally {
+      setBusy(false);
+    }
   };
-  const review = async (action: "approve" | "reject") => {
+  const review = async (action: "approve" | "approve-publish" | "reject") => {
     if (!draft) return;
-    const acknowledgeWarnings = action === "approve" && Boolean((draft.review?.requiresAcknowledgement ?? draft.review?.claims.some(claim => claim.status !== "Supported")));
-    if (acknowledgeWarnings && !await confirm({ title: "Approve flagged draft?", description: `“${draft.title}” contains claims that need review. By approving, you acknowledge that you inspected the saved evidence and accept this version.`, actionLabel: "Acknowledge & approve", cancelLabel: "Keep reviewing" })) return;
+    const acknowledgeWarnings =
+      action !== "reject" &&
+      Boolean(
+        draft.review?.requiresAcknowledgement ??
+        draft.review?.claims.some((claim) => claim.status !== "Supported"),
+      );
+    if (
+      acknowledgeWarnings &&
+      !(await confirm({
+        title: "Approve flagged draft?",
+        description: `“${draft.title}” contains claims that need review. By approving, you acknowledge that you inspected the saved evidence and accept this version.`,
+        actionLabel: "Acknowledge & approve",
+        cancelLabel: "Keep reviewing",
+      }))
+    )
+      return;
     setBusy(true);
     setError("");
+    setFieldErrors({});
     try {
       const updated = await request<Draft>(
-        `/api/drafts/${draft.id}/${action}`,
-        { method: "POST", body: action === "approve" ? JSON.stringify({ acknowledgeWarnings }) : undefined },
+        `/api/drafts/${draft.id}/${action === "reject" ? "reject" : "approve"}`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            acknowledgeWarnings,
+            version: draft.version,
+            publish: action === "approve-publish",
+          }),
+        },
       );
       setDrafts((items) =>
         items.map((x) =>
           x.id === updated.id
             ? updated
             : updated.isCurrent && x.language === updated.language
-              ? { ...x, isCurrent: false }
+              ? {
+                  ...x,
+                  isCurrent: false,
+                  version: x.isCurrent ? x.version + 1 : x.version,
+                }
               : x,
         ),
       );
-      toast.success(action === "approve" ? "Draft approved" : "Draft rejected");
+      toast.success(
+        action === "approve-publish"
+          ? "Draft approved and published"
+          : action === "approve"
+            ? "Draft approved"
+            : "Draft rejected",
+      );
     } catch (e) {
-      setError((e as Error).message);
+      reportError(e);
       toast.error("Draft review failed");
     } finally {
       setBusy(false);
@@ -466,10 +606,14 @@ function App() {
   const makeCurrent = async (draftToPublish: Draft) => {
     setBusy(true);
     setError("");
+    setFieldErrors({});
     try {
       const updated = await request<Draft>(
         `/api/drafts/${draftToPublish.id}/current`,
-        { method: "POST" },
+        {
+          method: "POST",
+          body: JSON.stringify({ version: draftToPublish.version }),
+        },
       );
       setDrafts((items) =>
         items.map((x) =>
@@ -477,14 +621,18 @@ function App() {
             ? updated
             : x.productId === updated.productId &&
                 x.language === updated.language
-              ? { ...x, isCurrent: false }
+              ? {
+                  ...x,
+                  isCurrent: false,
+                  version: x.isCurrent ? x.version + 1 : x.version,
+                }
               : x,
         ),
       );
       setDraftId(updated.id);
-      toast.success("Current draft updated");
+      toast.success("Published version updated");
     } catch (e) {
-      setError((e as Error).message);
+      reportError(e);
       toast.error("Could not update current draft");
     } finally {
       setBusy(false);
@@ -496,31 +644,86 @@ function App() {
     clearSelection: () => void,
   ) => {
     if (draftsToReview.length === 0) return;
-    if (action === "approve" && draftsToReview.some(item => (item.review?.requiresAcknowledgement ?? item.review?.claims.some(claim => claim.status !== "Supported")))) {
-      toast.error("Open drafts with claim warnings and approve them individually after inspecting the evidence.");
+    if (
+      action !== "reject" &&
+      draftsToReview.some(
+        (item) =>
+          item.review?.requiresAcknowledgement ??
+          item.review?.claims.some((claim) => claim.status !== "Supported"),
+      )
+    ) {
+      toast.error(
+        "Open drafts with claim warnings and approve them individually after inspecting the evidence.",
+      );
       return;
     }
     setBusy(true);
     setError("");
+    setFieldErrors({});
     try {
       await Promise.all(
         draftsToReview.map((item) =>
           request<Draft>(`/api/drafts/${item.id}/${action}`, {
             method: "POST",
+            body: JSON.stringify({ version: item.version }),
           }),
         ),
       );
       if (selected) await loadDrafts(selected.id);
       clearSelection();
     } catch (e) {
-      setError((e as Error).message);
+      reportError(e);
       if (selected) await loadDrafts(selected.id).catch(() => undefined);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const viewDraft = async (id: string, targetLanguage: string) => {
+    if (!(await canLeaveDraft())) return;
+    try {
+      if (!drafts.some((item) => item.id === id)) {
+        const [loaded, audit] = await Promise.all([
+          request<Draft>(`/api/drafts/${id}`),
+          request<Generation>(`/api/drafts/${id}/generation`),
+        ]);
+        if (loaded.productId !== selectedId) return;
+        setDrafts((items) => [...items, loaded]);
+        setGenerations((items) => ({ ...items, [id]: audit }));
+      }
+      pushNavigation.current = true;
+      setEditingDraft(false);
+      setLanguage(targetLanguage === "en" ? "en" : "de");
+      setDraftId(id);
+    } catch (error) {
+      reportError(error);
+    }
+  };
+  const copyDraft = async (revision?: number) => {
+    if (!draft || !(await canLeaveDraft())) return;
+    setBusy(true);
+    setError("");
+    try {
+      const copy = await request<Draft>(`/api/drafts/${draft.id}/copy`, {
+        method: "POST",
+        body: JSON.stringify({ revision }),
+      });
+      await loadDrafts(copy.productId, 1);
+      setDraftId(copy.id);
+      setEditingDraft(false);
+      toast.success(
+        revision === undefined
+          ? "Editable copy created"
+          : "Revision restored as editable copy",
+      );
+    } catch (error) {
+      reportError(error);
     } finally {
       setBusy(false);
     }
   };
   const beginEditDraft = () => {
     if (!draft) return;
+    setEditVersion(draft.version);
     setDraftForm({
       title: draft.title,
       shortDescription: draft.shortDescription,
@@ -533,6 +736,7 @@ function App() {
     if (!draft) return;
     setBusy(true);
     setError("");
+    setFieldErrors({});
     const highlights = draftForm.highlights
       .split("\n")
       .map((x) => x.trim())
@@ -540,7 +744,11 @@ function App() {
     try {
       const updated = await request<Draft>(`/api/drafts/${draft.id}`, {
         method: "PUT",
-        body: JSON.stringify({ ...draftForm, highlights }),
+        body: JSON.stringify({
+          ...draftForm,
+          highlights,
+          version: editVersion,
+        }),
       });
       setDrafts((items) =>
         items.map((x) => (x.id === updated.id ? updated : x)),
@@ -548,7 +756,7 @@ function App() {
       setEditingDraft(false);
       toast.success("Draft saved");
     } catch (e) {
-      setError((e as Error).message);
+      reportError(e);
       toast.error("Could not save draft");
     } finally {
       setBusy(false);
@@ -558,6 +766,7 @@ function App() {
     event.preventDefault();
     setBusy(true);
     setError("");
+    setFieldErrors({});
     try {
       const created = await request<Catalog>("/api/catalogs", {
         method: "POST",
@@ -569,7 +778,7 @@ function App() {
       setDialog(null);
       toast.success("Catalog created");
     } catch (e) {
-      setError((e as Error).message);
+      reportError(e);
       toast.error("Could not create catalog");
     } finally {
       setBusy(false);
@@ -579,7 +788,8 @@ function App() {
     event.preventDefault();
     setBusy(true);
     setError("");
-    const attributes = parseAttributes(productForm.attributes);
+    setFieldErrors({});
+    const attributes = productForm.attributes;
     try {
       const created = await request<Product>("/api/products", {
         method: "POST",
@@ -592,7 +802,12 @@ function App() {
       });
       await loadProducts(catalogId);
       await loadCatalogs();
-      setProductForm({ sku: "", name: "", brand: "", attributes: "" });
+      setProductForm({
+        sku: "",
+        name: "",
+        brand: "",
+        attributes: [] as Attribute[],
+      });
       toast.success("Product added");
       if (addAnotherProduct) {
         setSelectedId("");
@@ -601,7 +816,7 @@ function App() {
         setDialog(null);
       }
     } catch (e) {
-      setError((e as Error).message);
+      reportError(e);
       toast.error("Could not add product");
     } finally {
       setBusy(false);
@@ -609,10 +824,12 @@ function App() {
   };
   const openSourceFacts = () => {
     if (!selected) return;
+    setError("");
+    setFieldErrors({});
     setSourceFactsForm({
       name: selected.name,
       brand: selected.brand,
-      attributes: formatAttributes(selected.attributes),
+      attributes: selected.attributes.map((attribute) => ({ ...attribute })),
     });
     setDialog("facts");
   };
@@ -621,6 +838,7 @@ function App() {
     if (!selected) return;
     setBusy(true);
     setError("");
+    setFieldErrors({});
     try {
       const updated = await request<Product>(`/api/products/${selected.id}`, {
         method: "PUT",
@@ -628,15 +846,17 @@ function App() {
           name: sourceFactsForm.name,
           brand: sourceFactsForm.brand,
           categoryId: selected.categoryId ?? null,
-          attributes: parseAttributes(sourceFactsForm.attributes),
+          attributes: sourceFactsForm.attributes,
           rowVersion: selected.rowVersion,
         }),
       });
-      setProducts((items) => items.map((item) => (item.id === updated.id ? updated : item)));
+      setProducts((items) =>
+        items.map((item) => (item.id === updated.id ? updated : item)),
+      );
       setDialog(null);
       toast.success("Source facts updated");
     } catch (e) {
-      setError((e as Error).message);
+      reportError(e);
       toast.error("Could not update source facts");
     } finally {
       setBusy(false);
@@ -669,20 +889,26 @@ function App() {
             variant="outline"
             className="tablecn-reject-action"
             disabled={busy}
-            onClick={() => reviewMany(rejectableDrafts, "reject", clearSelection)}
+            onClick={() =>
+              reviewMany(rejectableDrafts, "reject", clearSelection)
+            }
           >
             <CircleX />
-            Reject{rejectableDrafts.length > 1 ? ` (${rejectableDrafts.length})` : ""}
+            Reject
+            {rejectableDrafts.length > 1 ? ` (${rejectableDrafts.length})` : ""}
           </Button>
         )}
         {approvableDrafts.length > 0 && (
           <Button
             size="sm"
             disabled={busy}
-            onClick={() => reviewMany(approvableDrafts, "approve", clearSelection)}
+            onClick={() =>
+              reviewMany(approvableDrafts, "approve", clearSelection)
+            }
           >
             <CircleCheckBig />
-            Approve{approvableDrafts.length > 1 ? ` (${approvableDrafts.length})` : ""}
+            Approve
+            {approvableDrafts.length > 1 ? ` (${approvableDrafts.length})` : ""}
           </Button>
         )}
         {singleApproved && (
@@ -695,45 +921,100 @@ function App() {
             }}
           >
             <Pin />
-            {singleApproved.isCurrent ? "Current" : "Make current"}
+            {singleApproved.isCurrent ? "Published" : "Publish"}
           </Button>
         )}
       </>
     );
   };
-  const draftHistoryData: DraftHistoryRow[] = languageDrafts.map((item, index) => ({
-    draft: item,
-    version: index === 0 ? "Latest" : `Version ${languageDrafts.length - index}`,
-    title: item.title,
-    createdAt: item.createdAt,
-    status: statusName(item.status),
-  }));
+  const draftHistoryData: DraftHistoryRow[] = languageDrafts.map(
+    (item, index) => ({
+      draft: item,
+      version: `Draft ${item.id.slice(0, 8)}`,
+      title: item.title,
+      createdAt: item.createdAt,
+      status: statusName(item.status),
+    }),
+  );
   const draftHistoryColumns: ColumnDef<DraftHistoryRow>[] = [
-    { accessorKey: "version", header: "Version", meta: { label: "Version" }, cell: ({ row }) => <span className="font-medium">{row.original.version}</span> },
-    { accessorKey: "title", header: "Title", meta: { label: "Title" } },
-    { accessorKey: "createdAt", header: "Created", meta: { label: "Created" }, cell: ({ row }) => new Date(row.original.createdAt).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) },
-    { accessorKey: "status", header: "Status", meta: { label: "Status" }, cell: ({ row }) => <Badge variant="outline" className={statusClass(row.original.draft.status)}>{row.original.status}</Badge> },
     {
-      id: "published", header: "Published", meta: { label: "Published" }, enableSorting: false,
+      accessorKey: "version",
+      header: "Version",
+      meta: { label: "Version" },
+      cell: ({ row }) => (
+        <span className="font-medium">{row.original.version}</span>
+      ),
+    },
+    { accessorKey: "title", header: "Title", meta: { label: "Title" } },
+    {
+      accessorKey: "createdAt",
+      header: "Created",
+      meta: { label: "Created" },
+      cell: ({ row }) =>
+        new Date(row.original.createdAt).toLocaleString([], {
+          dateStyle: "medium",
+          timeStyle: "short",
+        }),
+    },
+    {
+      accessorKey: "status",
+      header: "Status",
+      meta: { label: "Status" },
+      cell: ({ row }) => (
+        <Badge
+          variant="outline"
+          className={statusClass(row.original.draft.status)}
+        >
+          {row.original.status}
+        </Badge>
+      ),
+    },
+    {
+      id: "published",
+      header: "Published",
+      meta: { label: "Published" },
+      enableSorting: false,
       cell: ({ row }) => {
         const item = row.original.draft;
         if (item.isCurrent)
-          return <Badge className="current-status">Current</Badge>;
-        if (row.original.status !== "Approved") return <span className="not-published">—</span>;
-        return <Button size="sm" variant="outline" disabled={busy} onClick={() => makeCurrent(item)}>Make current</Button>;
+          return <Badge className="current-status">Published</Badge>;
+        if (row.original.status !== "Approved")
+          return <span className="not-published">—</span>;
+        return (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            onClick={() => makeCurrent(item)}
+          >
+            Make current
+          </Button>
+        );
       },
     },
     {
-      id: "action", header: "Action", meta: { label: "Action" }, enableSorting: false,
+      id: "action",
+      header: "Action",
+      meta: { label: "Action" },
+      enableSorting: false,
       cell: ({ row }) => {
         const item = row.original.draft;
         const isSelected = item.id === draft?.id;
-        return <Button size="sm" variant={isSelected ? "secondary" : "ghost"} disabled={isSelected} onClick={() => navigate(() => setDraftId(item.id))}>{isSelected ? "Viewing" : "View"}</Button>;
+        return (
+          <Button
+            size="sm"
+            variant={isSelected ? "secondary" : "ghost"}
+            disabled={isSelected}
+            onClick={() => navigate(() => setDraftId(item.id))}
+          >
+            {isSelected ? "Viewing" : "View"}
+          </Button>
+        );
       },
     },
   ];
   const logout = async () => {
-    if (!await canLeaveDraft()) return;
+    if (!(await canLeaveDraft())) return;
     setEditingDraft(false);
     await fetch(`${API}/api/auth/logout`, {
       method: "POST",
@@ -748,87 +1029,376 @@ function App() {
     return <Storefront user={currentUser} onLogout={logout} />;
 
   if (!catalogId)
-    return <AppShell user={currentUser} onNavigate={() => setCatalogId("")} onLogout={logout}>
-      <div className="admin-surface">
-        {error && <Alert className="m-6 border-destructive/40 text-destructive"><AlertDescription>{error}</AlertDescription></Alert>}
-        <CatalogOverview catalogs={catalogs} loading={loadingCatalogs} onCreate={() => setDialog("catalog")} onOpen={(id) => { setSelectedId(""); setCatalogId(id); }} />
-        <Dialog open={dialog === "catalog"} onOpenChange={(open) => !open && !busy && setDialog(null)}>
-          <DialogContent>
-            <form className="grid gap-5" onSubmit={createCatalog}>
-              <DialogHeader><DialogTitle>Create catalog</DialogTitle><DialogDescription>Group related products into a focused collection.</DialogDescription></DialogHeader>
-              <Label className="grid gap-2"><span>Name</span><Input required maxLength={120} value={catalogForm.name} onChange={(event) => setCatalogForm((value) => ({ ...value, name: event.target.value }))} placeholder="Outdoor Essentials" /></Label>
-              <Label className="grid gap-2"><span>Description</span><Textarea maxLength={500} value={catalogForm.description} onChange={(event) => setCatalogForm((value) => ({ ...value, description: event.target.value }))} placeholder="What belongs in this catalog?" /></Label>
-              {error && <Alert className="border-destructive/40 text-destructive"><AlertDescription>{error}</AlertDescription></Alert>}
-              <DialogFooter><Button type="button" variant="outline" disabled={busy} onClick={() => setDialog(null)}>Cancel</Button><Button disabled={busy}>{busy ? "Creating…" : "Create catalog"}</Button></DialogFooter>
-            </form>
-          </DialogContent>
-        </Dialog>
-      </div>
-    </AppShell>;
+    return (
+      <AppShell
+        user={currentUser}
+        onNavigate={() => setCatalogId("")}
+        onLogout={logout}
+      >
+        <div className="admin-surface">
+          {error && (
+            <Alert className="m-6 border-destructive/40 text-destructive">
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
+          <CatalogOverview
+            catalogs={catalogs}
+            loading={loadingCatalogs}
+            onCreate={() => setDialog("catalog")}
+            onOpen={(id) =>
+              navigate(() => {
+                setSelectedId("");
+                setDraftId("");
+                setCatalogId(id);
+              })
+            }
+          />
+          <Dialog
+            open={dialog === "catalog"}
+            onOpenChange={(open) => !open && !busy && setDialog(null)}
+          >
+            <DialogContent>
+              <form className="grid gap-5" onSubmit={createCatalog}>
+                <DialogHeader>
+                  <DialogTitle>Create catalog</DialogTitle>
+                  <DialogDescription>
+                    Group related products into a focused collection.
+                  </DialogDescription>
+                </DialogHeader>
+                <Label className="grid gap-2">
+                  <span>Name</span>
+                  <Input
+                    required
+                    maxLength={120}
+                    value={catalogForm.name}
+                    onChange={(event) =>
+                      setCatalogForm((value) => ({
+                        ...value,
+                        name: event.target.value,
+                      }))
+                    }
+                    placeholder="Outdoor Essentials"
+                  />
+                </Label>
+                <Label className="grid gap-2">
+                  <span>Description</span>
+                  <Textarea
+                    maxLength={500}
+                    value={catalogForm.description}
+                    onChange={(event) =>
+                      setCatalogForm((value) => ({
+                        ...value,
+                        description: event.target.value,
+                      }))
+                    }
+                    placeholder="What belongs in this catalog?"
+                  />
+                </Label>
+                {error && (
+                  <Alert className="border-destructive/40 text-destructive">
+                    <AlertDescription>{error}</AlertDescription>
+                  </Alert>
+                )}
+                <DialogFooter>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => setDialog(null)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button disabled={busy}>
+                    {busy ? "Creating…" : "Create catalog"}
+                  </Button>
+                </DialogFooter>
+              </form>
+            </DialogContent>
+          </Dialog>
+        </div>
+      </AppShell>
+    );
 
   if (!selectedId && activeCatalog)
-    return <AppShell user={currentUser} onNavigate={() => navigate(() => { setCatalogId(""); setSelectedId(""); })} onLogout={logout}>
-      <div className="admin-surface">
-        {error && <Alert className="m-6 border-destructive/40 text-destructive"><AlertDescription>{error}</AlertDescription></Alert>}
-        <CatalogDetail key={`${currentUser.id}:${activeCatalog.id}`} api={API} userId={currentUser.id} catalog={activeCatalog} refreshKey={products.map(product => `${product.id}:${product.updatedAt}`).join("|")} onBack={() => setCatalogId("")} onOpenProduct={(product, reviewLanguage) => { setProducts(items => [product, ...items.filter(item => item.id !== product.id)]); setLanguage(reviewLanguage); setSelectedId(product.id); }} onAddProduct={() => setDialog("product")} />
-        <ProductSheet open={dialog === "product"} catalogName={activeCatalog.name} form={productForm} busy={busy} error={error} addAnother={addAnotherProduct} onOpenChange={(open) => { if (!open && !busy) setDialog(null); }} onFormChange={setProductForm} onAddAnotherChange={setAddAnotherProduct} onSubmit={createProduct} />
-      </div>
-    </AppShell>;
+    return (
+      <AppShell
+        user={currentUser}
+        onNavigate={() =>
+          navigate(() => {
+            setCatalogId("");
+            setSelectedId("");
+          })
+        }
+        onLogout={logout}
+      >
+        <div className="admin-surface">
+          {error && (
+            <Alert className="m-6 border-destructive/40 text-destructive">
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
+          <CatalogDetail
+            key={`${currentUser.id}:${activeCatalog.id}`}
+            api={API}
+            userId={currentUser.id}
+            catalog={activeCatalog}
+            refreshKey={products
+              .map((product) => `${product.id}:${product.updatedAt}`)
+              .join("|")}
+            onBack={() =>
+              navigate(() => {
+                setCatalogId("");
+                setDraftId("");
+              })
+            }
+            onOpenProduct={(product, reviewLanguage) =>
+              navigate(() => {
+                setProducts((items) => [
+                  product,
+                  ...items.filter((item) => item.id !== product.id),
+                ]);
+                setLanguage(reviewLanguage);
+                setDraftPage(1);
+                setDraftId("");
+                setSelectedId(product.id);
+              })
+            }
+            onAddProduct={() => setDialog("product")}
+          />
+          <ProductSheet
+            open={dialog === "product"}
+            catalogName={activeCatalog.name}
+            form={productForm}
+            fieldErrors={fieldErrors}
+            busy={busy}
+            error={error}
+            addAnother={addAnotherProduct}
+            onOpenChange={(open) => {
+              if (!open && !busy) setDialog(null);
+            }}
+            onFormChange={setProductForm}
+            onAddAnotherChange={setAddAnotherProduct}
+            onSubmit={createProduct}
+          />
+        </div>
+      </AppShell>
+    );
 
   if (selected && activeCatalog)
-    return <AppShell user={currentUser} onNavigate={() => navigate(() => { setCatalogId(""); setSelectedId(""); })} onLogout={logout}>
-      <div className="admin-surface">
-        <ProductDetail
-          dirty={dirty}
-          draftAudits={generations}
-          progress={<GenerationProgress onOpenAudit={() => setDraftTab("audit")} jobs={jobs} error={jobConnectionError} onCancel={(id) => { void cancelJob(id).catch(error => toast.error((error as Error).message)); }} />}
-          product={selected}
-          catalogName={activeCatalog.name}
-          language={language}
-          drafts={drafts.filter(item => item.productId === selected.id)}
-          languageDrafts={languageDrafts}
-          draft={draft}
-          draftTables={
-            <Tabs value={draftTab} onValueChange={setDraftTab} className="mt-4">
-              <TabsList>
-                <TabsTrigger value="history">Draft history <Badge variant="secondary">{languageDrafts.length}</Badge></TabsTrigger>
-                <TabsTrigger value="audit">Model audit</TabsTrigger>
-              </TabsList>
-              <TabsContent value="history" className="mt-3">
-                <DataTable columns={draftHistoryColumns} data={draftHistoryData} getRowId={(row) => row.draft.id} renderSelectedActions={renderDraftSelectionActions} searchPlaceholder="Filter draft history…" emptyMessage="No draft versions found." />
-              </TabsContent>
-              <TabsContent value="audit" className="mt-3">
-                <GenerationAudit key={selected.id} api={API} productId={selected.id} refreshKey={jobs.map(job => `${job.id}:${job.status}:${job.stage}`).join("|")} selectedDraftId={draft?.id} onViewDraft={(id, targetLanguage) => navigate(() => { setLanguage(targetLanguage === "en" ? "en" : "de"); setDraftId(id); })} />
-              </TabsContent>
-            </Tabs>
-          }
-          editing={editingDraft}
-          form={draftForm}
-          generating={generating}
-          loading={loadingDrafts}
-          busy={busy}
-          error={error}
-          onBack={() => navigate(() => setSelectedId(""))}
-          onLanguageChange={value => navigate(() => setLanguage(value))}
-          onEditFacts={openSourceFacts}
-          onNewDraft={openGenerate}
-          onEditDraft={beginEditDraft}
-          onCancelEdit={() => navigate(() => setEditingDraft(false))}
-          onFormChange={setDraftForm}
-          onSaveDraft={saveDraft}
-          onReview={review}
-        />
-        <Dialog open={dialog === "facts"} onOpenChange={(open) => !open && !busy && setDialog(null)}><DialogContent><form className="grid gap-5" onSubmit={updateSourceFacts}><DialogHeader><DialogTitle>Edit source facts</DialogTitle><DialogDescription>Maintain the verified specifications used for generation.</DialogDescription></DialogHeader><div className="grid gap-4 sm:grid-cols-2"><Label className="grid gap-2">Product name<Input required value={sourceFactsForm.name} onChange={(event) => setSourceFactsForm((value) => ({ ...value, name: event.target.value }))} /></Label><Label className="grid gap-2">Brand<Input required value={sourceFactsForm.brand} onChange={(event) => setSourceFactsForm((value) => ({ ...value, brand: event.target.value }))} /></Label></div><Label className="grid gap-2">Source facts <small className="font-normal text-muted-foreground">one per line: Name: Value | Unit</small><Textarea rows={10} value={sourceFactsForm.attributes} onChange={(event) => setSourceFactsForm((value) => ({ ...value, attributes: event.target.value }))} /></Label>{error && <Alert className="border-destructive/40 text-destructive"><AlertDescription>{error}</AlertDescription></Alert>}<DialogFooter><Button type="button" variant="outline" onClick={() => setDialog(null)}>Cancel</Button><Button disabled={busy}>{busy ? "Saving…" : "Save source facts"}</Button></DialogFooter></form></DialogContent></Dialog>
-        <Dialog open={dialog === "generate"} onOpenChange={(open) => !open && !busy && setDialog(null)}><DialogContent className="max-h-[calc(100dvh-2rem)] max-w-2xl overflow-y-auto"><div className="grid gap-5"><DialogHeader><DialogTitle>New {language === "de" ? "German" : "English"} draft</DialogTitle><DialogDescription>Choose the model and grounding source for this generation.</DialogDescription></DialogHeader><Label className="grid gap-2">Model<NativeSelect className="w-full" value={model} onChange={(event) => setModel(event.target.value as (typeof AI_MODELS)[number])}>{AI_MODELS.map((item) => <option key={item} value={item}>{item}</option>)}</NativeSelect></Label><GenerationPresets userId={currentUser.id} settings={{ model, retrievalMode, includeFacts, topK }} onApply={value => { if (AI_MODELS.includes(value.model as (typeof AI_MODELS)[number])) setModel(value.model as (typeof AI_MODELS)[number]); setRetrievalMode(value.retrievalMode); setIncludeFacts(value.includeFacts); setTopK(value.topK); }} /><GenerationSettings includeFacts={includeFacts} onIncludeFactsChange={setIncludeFacts} retrievalMode={retrievalMode} onRetrievalModeChange={setRetrievalMode} topK={topK} onTopKChange={setTopK} hasKnowledge={hasReadyKnowledge} disabled={busy} /><div className="grid gap-3 rounded-md border p-4"><div className="flex items-center justify-between"><strong>Product knowledge</strong><Badge variant="outline">{knowledgeDocuments.length} documents</Badge></div><KnowledgeDocuments documents={knowledgeDocuments} busy={busy} onRemove={deleteKnowledge} onSupersede={supersedeKnowledge} /><Label className="grid gap-2">Upload instructions<Input type="file" accept=".txt,.md,.pdf" onChange={(event) => setKnowledgeFile(event.target.files?.[0] ?? null)} /></Label><Button type="button" variant="outline" disabled={busy || !knowledgeFile} onClick={uploadKnowledge}><Upload />Upload and index</Button></div>{error && <Alert className="border-destructive/40 text-destructive"><AlertDescription>{error}</AlertDescription></Alert>}<DialogFooter><Button type="button" variant="outline" onClick={() => setDialog(null)}>Cancel</Button><Button type="button" disabled={busy || (useRag && !hasReadyKnowledge)} onClick={generate}><Sparkles />Generate draft</Button></DialogFooter></div></DialogContent></Dialog>
-      </div>
-    </AppShell>;
+    return (
+      <AppShell
+        user={currentUser}
+        onNavigate={() =>
+          navigate(() => {
+            setCatalogId("");
+            setSelectedId("");
+          })
+        }
+        onLogout={logout}
+      >
+        <div className="admin-surface">
+          <ProductDetail
+            dirty={dirty}
+            draftAudits={generations}
+            progress={
+              <GenerationProgress
+                onOpenAudit={() => setDraftTab("audit")}
+                jobs={jobs}
+                error={jobConnectionError}
+                onCancel={(id) => {
+                  void cancelJob(id).catch((error) =>
+                    toast.error((error as Error).message),
+                  );
+                }}
+              />
+            }
+            product={selected}
+            catalogName={activeCatalog.name}
+            language={language}
+            drafts={drafts.filter((item) => item.productId === selected.id)}
+            languageDrafts={languageDrafts}
+            draft={draft}
+            draftTables={
+              <Tabs
+                value={draftTab}
+                onValueChange={setDraftTab}
+                className="mt-4"
+              >
+                <TabsList>
+                  <TabsTrigger value="history">
+                    Draft history{" "}
+                    <Badge variant="secondary">{languageDrafts.length}</Badge>
+                  </TabsTrigger>
+                  <TabsTrigger value="comparisons">Comparisons</TabsTrigger>
+                  <TabsTrigger value="audit">Model audit</TabsTrigger>
+                </TabsList>
+                <TabsContent value="history" className="mt-3">
+                  <div className="mb-3 flex items-center justify-between gap-2 text-xs">
+                    <span>
+                      Drafts · Page {draftPage} of {Math.max(1, draftPages)}
+                    </span>
+                    <div className="flex gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={draftPage <= 1 || loadingDrafts}
+                        onClick={() =>
+                          navigate(() => setDraftPage((page) => page - 1))
+                        }
+                      >
+                        Newer drafts
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={draftPage >= draftPages || loadingDrafts}
+                        onClick={() =>
+                          navigate(() => setDraftPage((page) => page + 1))
+                        }
+                      >
+                        Older drafts
+                      </Button>
+                    </div>
+                  </div>
+                  <DataTable
+                    columns={draftHistoryColumns}
+                    data={draftHistoryData}
+                    getRowId={(row) => row.draft.id}
+                    renderSelectedActions={renderDraftSelectionActions}
+                    searchPlaceholder="Filter draft history…"
+                    emptyMessage="No draft versions found."
+                  />
+                </TabsContent>
+                <TabsContent value="comparisons">
+                  <GenerationExperiments
+                    key={selected.id}
+                    productId={selected.id}
+                    language={language}
+                    includeFacts={includeFacts}
+                    topK={topK}
+                    onViewDraft={viewDraft}
+                  />
+                </TabsContent>
+                <TabsContent value="audit" className="mt-3">
+                  <GenerationAudit
+                    key={selected.id}
+                    api={API}
+                    productId={selected.id}
+                    refreshKey={jobs
+                      .map((job) => `${job.id}:${job.status}:${job.stage}`)
+                      .join("|")}
+                    selectedDraftId={draft?.id}
+                    onViewDraft={viewDraft}
+                  />
+                </TabsContent>
+              </Tabs>
+            }
+            editing={editingDraft}
+            form={draftForm}
+            generating={generating}
+            loading={loadingDrafts}
+            busy={busy}
+            error={error}
+            onBack={() => navigate(() => setSelectedId(""))}
+            onLanguageChange={(value) => navigate(() => setLanguage(value))}
+            onEditFacts={openSourceFacts}
+            onNewDraft={openGenerate}
+            onEditDraft={beginEditDraft}
+            onCancelEdit={() => navigate(() => setEditingDraft(false))}
+            onFormChange={setDraftForm}
+            onSaveDraft={saveDraft}
+            onReview={review}
+            onCopy={copyDraft}
+            onReload={() =>
+              navigate(() => {
+                void loadDrafts(selectedId)
+                  .then(() => setError(""))
+                  .catch(reportError);
+              })
+            }
+          />
+          <SourceFactsDialog
+            open={dialog === "facts"}
+            form={sourceFactsForm}
+            onChange={setSourceFactsForm}
+            busy={busy}
+            error={error}
+            fieldErrors={fieldErrors}
+            onClose={() => setDialog(null)}
+            onSubmit={updateSourceFacts}
+          />
+          <GenerationDialog
+            open={dialog === "generate"}
+            userId={currentUser.id}
+            language={language}
+            busy={busy}
+            error={error}
+            settings={{ model, retrievalMode, includeFacts, topK }}
+            onSettingsChange={(value) => {
+              setModel(value.model);
+              setRetrievalMode(value.retrievalMode);
+              setIncludeFacts(value.includeFacts);
+              setTopK(value.topK);
+            }}
+            onClose={() => setDialog(null)}
+            onGenerate={generate}
+            documents={knowledgeDocuments}
+            file={knowledgeFile}
+            onFileChange={setKnowledgeFile}
+            onDocumentUpdated={(updated) =>
+              setKnowledgeDocuments((items) =>
+                items.map((item) =>
+                  item.id === updated.id ? { ...item, ...updated } : item,
+                ),
+              )
+            }
+            onUpload={uploadKnowledge}
+            onRemove={deleteKnowledge}
+            onSupersede={supersedeKnowledge}
+          />
+        </div>
+      </AppShell>
+    );
 
-  return <AppShell user={currentUser} onNavigate={() => navigate(() => { setCatalogId(""); setSelectedId(""); })} onLogout={logout}>
-    <div className="mx-auto grid min-h-64 max-w-xl content-center gap-4 p-6 text-center">
-      {error ? <Alert className="border-destructive/40 text-destructive"><AlertDescription>{error}</AlertDescription></Alert> : <p role="status" aria-live="polite" className="text-sm text-muted-foreground">Loading workspace…</p>}
-      <Button variant="outline" onClick={() => navigate(() => { setCatalogId(""); setSelectedId(""); })}>Back to catalogs</Button>
-    </div>
-  </AppShell>;
+  return (
+    <AppShell
+      user={currentUser}
+      onNavigate={() =>
+        navigate(() => {
+          setCatalogId("");
+          setSelectedId("");
+        })
+      }
+      onLogout={logout}
+    >
+      <div className="mx-auto grid min-h-64 max-w-xl content-center gap-4 p-6 text-center">
+        {error ? (
+          <Alert className="border-destructive/40 text-destructive">
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        ) : (
+          <p
+            role="status"
+            aria-live="polite"
+            className="text-sm text-muted-foreground"
+          >
+            Loading workspace…
+          </p>
+        )}
+        <Button
+          variant="outline"
+          onClick={() =>
+            navigate(() => {
+              setCatalogId("");
+              setSelectedId("");
+            })
+          }
+        >
+          Back to catalogs
+        </Button>
+      </div>
+    </AppShell>
+  );
 }
 
 function Login({ onLogin }: { onLogin: (user: CurrentUser) => void }) {
@@ -881,7 +1451,8 @@ function Login({ onLogin }: { onLogin: (user: CurrentUser) => void }) {
           <Label className="form-field">
             <span>Email</span>
             <Input
-              type="email" autoComplete="username"
+              type="email"
+              autoComplete="username"
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -890,15 +1461,14 @@ function Login({ onLogin }: { onLogin: (user: CurrentUser) => void }) {
           <Label className="form-field">
             <span>Password</span>
             <Input
-              type="password" autoComplete="current-password"
+              type="password"
+              autoComplete="current-password"
               required
               value={password}
               onChange={(e) => setPassword(e.target.value)}
             />
           </Label>
-          <Button disabled={busy}>
-            {busy ? "Signing in…" : "Sign in"}
-          </Button>
+          <Button disabled={busy}>{busy ? "Signing in…" : "Sign in"}</Button>
         </form>
         <div className="demo-accounts">
           <Button variant="outline" onClick={() => useDemo("admin")}>
@@ -923,25 +1493,56 @@ function Storefront({
   onLogout: () => void;
 }) {
   const [catalogs, setCatalogs] = useState<Catalog[]>([]);
-  const [catalogId, setCatalogId] = useState(() => new URLSearchParams(location.search).get("catalog") ?? "");
+  const [catalogId, setCatalogId] = useState(
+    () => new URLSearchParams(location.search).get("catalog") ?? "",
+  );
   const [products, setProducts] = useState<StorefrontProduct[]>([]);
-  const [language, setLanguage] = useState<"de" | "en">(() => new URLSearchParams(location.search).get("language") === "en" ? "en" : "de");
+  const [language, setLanguage] = useState<"de" | "en">(() =>
+    new URLSearchParams(location.search).get("language") === "en" ? "en" : "de",
+  );
   const [error, setError] = useState("");
   useEffect(() => {
     request<Catalog[]>("/api/catalogs")
       .then((data) => {
         setCatalogs(data);
-        setCatalogId(data[0]?.id ?? "");
+        setCatalogId((id) =>
+          data.some((catalog) => catalog.id === id) ? id : (data[0]?.id ?? ""),
+        );
       })
       .catch((e) => setError(e.message));
   }, []);
+  const [viewerPage, setViewerPage] = useState(1);
+  const [viewerTotal, setViewerTotal] = useState(0);
   useEffect(() => {
-    if (catalogId)
-      request<StorefrontProduct[]>(
-        `/api/storefront/catalogs/${catalogId}/products?language=${language}`,
+    const controller = new AbortController();
+    if (catalogId) {
+      setProducts([]);
+      setError("");
+      fetch(
+        `${API}/api/storefront/catalogs/${catalogId}/products?language=${language}&page=${viewerPage}&pageSize=24`,
+        { credentials: "include", signal: controller.signal },
       )
-        .then(setProducts)
-        .catch((e) => setError(e.message));
+        .then(async (response) => {
+          if (!response.ok)
+            throw new Error("Could not load published products.");
+          const products: StorefrontProduct[] = await response.json();
+          if (controller.signal.aborted) return;
+          setProducts(products);
+          setViewerTotal(
+            Number(response.headers.get("X-Total-Count") ?? products.length),
+          );
+        })
+        .catch((error) => {
+          if (!controller.signal.aborted) setError(error.message);
+        });
+    }
+    return () => controller.abort();
+  }, [catalogId, language, viewerPage]);
+  useEffect(() => {
+    const url = new URL(location.href);
+    url.searchParams.set("catalog", catalogId);
+    url.searchParams.set("language", language);
+    history.replaceState(null, "", url);
   }, [catalogId, language]);
   const active = catalogs.find((x) => x.id === catalogId);
   const text =
@@ -970,19 +1571,37 @@ function Storefront({
           badge: "English description missing",
           facts: "Product facts",
         };
-  return <ViewerDashboard
-    user={user}
-    catalogs={catalogs}
-    catalogId={catalogId}
-    activeCatalog={active}
-    products={products}
-    language={language}
-    error={error}
-    text={text}
-    onCatalogChange={setCatalogId}
-    onLanguageChange={setLanguage}
-    onLogout={onLogout}
-  />;
+  return (
+    <ViewerDashboard
+      user={user}
+      catalogs={catalogs}
+      catalogId={catalogId}
+      activeCatalog={active}
+      products={products}
+      language={language}
+      error={error}
+      text={text}
+      page={viewerPage}
+      total={viewerTotal}
+      onPageChange={setViewerPage}
+      onCatalogChange={(id) => {
+        setCatalogId(id);
+        setViewerPage(1);
+      }}
+      onLanguageChange={(value) => {
+        setLanguage(value);
+        setViewerPage(1);
+      }}
+      onLogout={onLogout}
+    />
+  );
 }
 
-createRoot(document.getElementById("root")!).render(<React.StrictMode><ConfirmationProvider><App /></ConfirmationProvider><Toaster richColors position="top-right" /></React.StrictMode>);
+createRoot(document.getElementById("root")!).render(
+  <React.StrictMode>
+    <ConfirmationProvider>
+      <App />
+    </ConfirmationProvider>
+    <Toaster richColors position="top-right" />
+  </React.StrictMode>,
+);

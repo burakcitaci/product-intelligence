@@ -11,14 +11,21 @@ public sealed record GenerateDraftCommand(
     int TopK = 5,
     string? Model = null,
     bool IncludeFacts = true,
-    string? RetrievalMode = null
+    string? RetrievalMode = null,
+    ProductContentContext? FrozenContext = null,
+    IReadOnlyList<ProductHub.Application.Knowledge.KnowledgeSearchResult>? FrozenKnowledge = null,
+    GenerationOptions? FrozenOptions = null,
+    long? FrozenRetrievalDurationMs = null,
+    Guid? ExperimentId = null
 );
 
 public sealed record UpdateDraftCommand(
     string Title,
     string ShortDescription,
     string LongDescription,
-    IReadOnlyList<string> Highlights
+    IReadOnlyList<string> Highlights,
+    int? Version = null,
+    string? AuthorId = null
 );
 
 public sealed record ContentDraftDto(
@@ -33,7 +40,9 @@ public sealed record ContentDraftDto(
     bool IsCurrent,
     DateTimeOffset CreatedAt,
     Guid GenerationId,
-    ClaimReviewReport? Review = null
+    ClaimReviewReport? Review = null,
+    int Version = 1,
+    Guid? SourceDraftId = null
 );
 
 public sealed record AiGenerationMetadataDto(

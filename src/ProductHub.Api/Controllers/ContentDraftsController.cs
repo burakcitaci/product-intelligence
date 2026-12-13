@@ -74,16 +74,52 @@ public sealed class ContentDraftsController(ContentGenerationService service) : 
             true,
             cancellationToken,
             request?.AcknowledgeWarnings ?? false,
-            User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
+            User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value,
+            request?.Version,
+            request?.Publish ?? false
         );
 
     [HttpPost("api/drafts/{id:guid}/reject")]
-    public Task<ContentDraftDto> Reject(Guid id, CancellationToken cancellationToken) =>
-        service.ReviewAsync(id, false, cancellationToken);
+    public Task<ContentDraftDto> Reject(
+        Guid id,
+        CancellationToken cancellationToken,
+        [FromBody(
+            EmptyBodyBehavior = Microsoft.AspNetCore.Mvc.ModelBinding.EmptyBodyBehavior.Allow
+        )]
+            ReviewDraftRequest? request = null
+    ) => service.ReviewAsync(id, false, cancellationToken, version: request?.Version);
 
     [HttpPost("api/drafts/{id:guid}/current")]
-    public Task<ContentDraftDto> SetCurrent(Guid id, CancellationToken cancellationToken) =>
-        service.SetCurrentAsync(id, cancellationToken);
+    public Task<ContentDraftDto> SetCurrent(
+        Guid id,
+        CancellationToken cancellationToken,
+        [FromBody(
+            EmptyBodyBehavior = Microsoft.AspNetCore.Mvc.ModelBinding.EmptyBodyBehavior.Allow
+        )]
+            ReviewDraftRequest? request = null
+    ) => service.SetCurrentAsync(id, cancellationToken, request?.Version);
+
+    [HttpGet("api/drafts/{id:guid}/revisions")]
+    public Task<IReadOnlyList<ProductHub.Domain.Content.ContentDraftRevision>> Revisions(
+        Guid id,
+        CancellationToken ct
+    ) => service.GetRevisionsAsync(id, ct);
+
+    [HttpPost("api/drafts/{id:guid}/copy")]
+    public Task<ContentDraftDto> Copy(
+        Guid id,
+        CancellationToken ct,
+        [FromBody(
+            EmptyBodyBehavior = Microsoft.AspNetCore.Mvc.ModelBinding.EmptyBodyBehavior.Allow
+        )]
+            CopyDraftRequest? request = null
+    ) =>
+        service.CopyAsync(
+            id,
+            request?.Revision,
+            User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value,
+            ct
+        );
 
     [HttpPut("api/drafts/{id:guid}")]
     public Task<ContentDraftDto> Update(
@@ -97,7 +133,9 @@ public sealed class ContentDraftsController(ContentGenerationService service) : 
                 request.Title,
                 request.ShortDescription,
                 request.LongDescription,
-                request.Highlights ?? []
+                request.Highlights ?? [],
+                request.Version,
+                User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
             ),
             cancellationToken
         );
@@ -117,8 +155,15 @@ public sealed record UpdateDraftRequest(
     string Title,
     string ShortDescription,
     string LongDescription,
-    IReadOnlyList<string>? Highlights
+    IReadOnlyList<string>? Highlights,
+    int? Version = null
 );
 
 /// <summary>Explicit acknowledgement that the authenticated administrator inspected claim-review warnings.</summary>
-public sealed record ReviewDraftRequest(bool AcknowledgeWarnings = false);
+public sealed record ReviewDraftRequest(
+    bool AcknowledgeWarnings = false,
+    int? Version = null,
+    bool Publish = false
+);
+
+public sealed record CopyDraftRequest(int? Revision = null);

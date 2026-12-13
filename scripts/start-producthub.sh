@@ -34,6 +34,12 @@ for command_name in docker node npm; do
   }
 done
 
+lan_host="${PRODUCTHUB_LAN_HOST:-}"
+if [[ -n "$lan_host" ]] && ! node -e 'const ip = process.argv[1]; if (!require("node:net").isIPv4(ip) || ip === "0.0.0.0") process.exit(1)' "$lan_host"; then
+  echo "Set PRODUCTHUB_LAN_HOST to this computer's LAN IPv4 address." >&2
+  exit 1
+fi
+
 cd "$project_root"
 echo "Building and starting API, SQL Server, and Qdrant..."
 if $skip_build; then
@@ -50,7 +56,13 @@ fi
 mkdir -p "$run_root"
 echo "Starting frontend..."
 pushd "$web_root" >/dev/null
-nohup npm run dev -- --host 127.0.0.1 >"$run_root/frontend.log" 2>"$run_root/frontend-error.log" &
+if [[ -n "$lan_host" ]]; then
+  # An empty API base makes browser requests use the preview server's /api proxy.
+  VITE_API_URL= npm run build
+  nohup npm run preview -- --host "$lan_host" --port 5173 --strictPort >"$run_root/frontend.log" 2>"$run_root/frontend-error.log" &
+else
+  nohup npm run dev >"$run_root/frontend.log" 2>"$run_root/frontend-error.log" &
+fi
 frontend_pid=$!
 popd >/dev/null
 sleep 3
@@ -63,7 +75,7 @@ printf '{"FrontendPid":%s,"StartedAt":"%s"}\n' "$frontend_pid" "$(date -u +%Y-%m
 
 echo
 echo "Product Hub is running."
-echo "Frontend: http://localhost:5173"
+echo "Frontend: http://${lan_host:-localhost}:5173"
 echo "Backend:  http://localhost:5099"
 echo "Frontend logs: $run_root"
 echo "Backend logs:  docker compose logs -f api"

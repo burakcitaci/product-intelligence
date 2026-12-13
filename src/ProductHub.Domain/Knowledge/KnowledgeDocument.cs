@@ -43,6 +43,21 @@ public sealed class KnowledgeDocument
     public Guid? SupersededByDocumentId { get; private set; }
     public DateTimeOffset? SupersededAt { get; private set; }
 
+    public string ProcessingStage { get; private set; } = "Queued";
+
+    public void SetProcessingStage(string stage) => ProcessingStage = stage;
+
+    public void Retry()
+    {
+        if (Status != DocumentIngestionStatus.Failed)
+            throw new InvalidOperationException("Only failed documents can be retried.");
+        Status = DocumentIngestionStatus.Pending;
+        CompletedAt = null;
+        ErrorCode = null;
+        ProcessingStage = "Queued";
+        _chunks.Clear();
+    }
+
     public void RecordExtractionVersion(string version)
     {
         if (Status != DocumentIngestionStatus.Pending)
@@ -125,6 +140,7 @@ public sealed class KnowledgeDocument
                 "Only a pending document with prepared chunks can complete."
             );
         Status = DocumentIngestionStatus.Completed;
+        ProcessingStage = "Ready";
         CompletedAt = DateTimeOffset.UtcNow;
     }
 
@@ -133,6 +149,7 @@ public sealed class KnowledgeDocument
         if (Status != DocumentIngestionStatus.Pending)
             return;
         Status = DocumentIngestionStatus.Failed;
+        ProcessingStage = "Failed";
         ErrorCode = string.IsNullOrWhiteSpace(errorCode) ? "ingestion-failed" : errorCode;
         CompletedAt = DateTimeOffset.UtcNow;
     }

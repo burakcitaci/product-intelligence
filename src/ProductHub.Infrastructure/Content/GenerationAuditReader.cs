@@ -90,7 +90,11 @@ internal sealed class GenerationAuditReader(ProductHubDbContext db) : IGeneratio
         var jobsById = jobs.ToDictionary(j => j.Id);
         var drafts = await db
             .ContentDrafts.AsNoTracking()
-            .Where(d => d.ProductId == productId && generationIds.Contains(d.GenerationId))
+            .Where(d =>
+                d.ProductId == productId
+                && d.SourceDraftId == null
+                && generationIds.Contains(d.GenerationId)
+            )
             .Select(d => new { d.Id, d.GenerationId })
             .ToDictionaryAsync(d => d.GenerationId, d => d.Id, ct);
         var entries = new List<GenerationAuditEntryDto>();

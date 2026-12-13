@@ -22,7 +22,8 @@ public sealed record DocumentDto(
     string? Revision = null,
     string ExtractionVersion = "legacy",
     Guid? SupersededByDocumentId = null,
-    DateTimeOffset? SupersededAt = null
+    DateTimeOffset? SupersededAt = null,
+    string ProcessingStage = "Queued"
 );
 
 public enum RetrievalMode
@@ -101,4 +102,10 @@ public interface IVectorStore
         Guid? productId,
         CancellationToken cancellationToken
     );
+}
+
+public interface IDocumentIngestionQueue
+{
+    Task<DocumentDto> EnqueueAsync(IngestDocumentCommand command, CancellationToken ct);
+    Task<DocumentDto> RetryAsync(Guid productId, Guid documentId, CancellationToken ct);
 }

@@ -833,6 +833,353 @@ public sealed class ContentDraftApiTests(SqlServerFixture database)
         );
     }
 
+    [Fact]
+    public async Task PublishingConflict_RollsBackPreviousPublishedVersion()
+    {
+        await using var factory = CreateFactory(new FakeContentGenerator());
+        var (product, previous, replacement) = await SeedPublicationAsync(factory);
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ProductHubDbContext>();
+        var stale = await db.ContentDrafts.SingleAsync(d => d.Id == replacement.Id);
+        using (var other = factory.Services.CreateScope())
+            await other
+                .ServiceProvider.GetRequiredService<ProductHubDbContext>()
+                .ContentDrafts.Where(d => d.Id == replacement.Id)
+                .ExecuteUpdateAsync(s => s.SetProperty(d => d.Version, d => d.Version + 1));
+        var service = scope.ServiceProvider.GetRequiredService<ContentGenerationService>();
+        await Assert.ThrowsAsync<ConflictException>(() =>
+            service.SetCurrentAsync(stale.Id, default, stale.Version)
+        );
+        using var check = factory.Services.CreateScope();
+        var published = await check
+            .ServiceProvider.GetRequiredService<ProductHubDbContext>()
+            .ContentDrafts.Where(d => d.ProductId == product.Id && d.IsCurrent)
+            .Select(d => d.Id)
+            .ToArrayAsync();
+        Assert.Equal([previous.Id], published);
+    }
+
+    [Fact]
+    public async Task DraftCopy_HistoryWorkspaceAndStaleReviewRemainConsistent()
+    {
+        await using var factory = CreateFactory(new FakeContentGenerator());
+        var (product, previous, replacement) = await SeedPublicationAsync(factory);
+        using var client = factory.CreateClient();
+        var copiedResponse = await client.PostAsJsonAsync(
+            $"/api/drafts/{replacement.Id}/copy",
+            new { }
+        );
+        copiedResponse.EnsureSuccessStatusCode();
+        var copy = (await copiedResponse.Content.ReadFromJsonAsync<ContentDraftDto>())!;
+        var edit = await client.PutAsJsonAsync(
+            $"/api/drafts/{copy.Id}",
+            new
+            {
+                title = "Manual revision",
+                copy.ShortDescription,
+                copy.LongDescription,
+                copy.Highlights,
+                copy.Version,
+            }
+        );
+        edit.EnsureSuccessStatusCode();
+        var updated = (await edit.Content.ReadFromJsonAsync<ContentDraftDto>())!;
+        var stale = await client.PostAsJsonAsync(
+            $"/api/drafts/{copy.Id}/approve",
+            new { copy.Version }
+        );
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        var revisions = (
+            await client.GetFromJsonAsync<ContentDraftRevision[]>(
+                $"/api/drafts/{copy.Id}/revisions"
+            )
+        )!;
+        Assert.Equal(2, revisions.Length);
+        Assert.Contains(revisions, r => r.Title == replacement.Title);
+        var restoredResponse = await client.PostAsJsonAsync(
+            $"/api/drafts/{copy.Id}/copy",
+            new { revision = revisions.Min(r => r.Version) }
+        );
+        restoredResponse.EnsureSuccessStatusCode();
+        var restored = (await restoredResponse.Content.ReadFromJsonAsync<ContentDraftDto>())!;
+        Assert.Equal(replacement.Title, restored.Title);
+        Assert.Equal(ContentDraftStatus.PendingReview, restored.Status);
+        Assert.False(restored.IsCurrent);
+        var workspace = await client.GetAsync(
+            $"/api/products/{product.Id}/draft-workspace?pageSize=2"
+        );
+        workspace.EnsureSuccessStatusCode();
+        using var json = System.Text.Json.JsonDocument.Parse(
+            await workspace.Content.ReadAsStringAsync()
+        );
+        Assert.Equal(4, json.RootElement.GetProperty("totalCount").GetInt32());
+        Assert.Equal(2, json.RootElement.GetProperty("items").GetArrayLength());
+        var audit = await client.GetFromJsonAsync<PagedResult<GenerationAuditEntryDto>>(
+            $"/api/products/{product.Id}/generations"
+        );
+        Assert.Equal(2, audit!.TotalCount);
+    }
+
+    private async Task<(
+        ProductHub.Domain.Products.Product Product,
+        ContentDraft Previous,
+        ContentDraft Replacement
+    )> SeedPublicationAsync(WebApplicationFactory<Program> factory)
+    {
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ProductHubDbContext>();
+        var product = ProductHub.Domain.Products.Product.Create(
+            $"PUB-{Guid.NewGuid():N}",
+            "Publication test",
+            "Acme"
+        );
+        var previousGeneration = AiGeneration.Start(
+            product.Id,
+            Guid.NewGuid().ToString(),
+            "Ollama",
+            "qwen3:8b",
+            "product-description-v4",
+            "de",
+            GroundingMode.FactsOnly,
+            "test"
+        );
+        var nextGeneration = AiGeneration.Start(
+            product.Id,
+            Guid.NewGuid().ToString(),
+            "Ollama",
+            "qwen3:8b",
+            "product-description-v4",
+            "de",
+            GroundingMode.FactsOnly,
+            "test"
+        );
+        previousGeneration.Complete(1, 1);
+        nextGeneration.Complete(1, 1);
+        var previous = ContentDraft.Create(
+            product.Id,
+            "de",
+            "Published",
+            "Short",
+            "Long",
+            [],
+            previousGeneration.Id
+        );
+        var replacement = ContentDraft.Create(
+            product.Id,
+            "de",
+            "Replacement",
+            "Short",
+            "Long",
+            [],
+            nextGeneration.Id
+        );
+        previous.RecordRevision("AI", null);
+        replacement.RecordRevision("AI", null);
+        previous.Approve();
+        previous.MarkCurrent();
+        replacement.Approve();
+        db.Products.Add(product);
+        db.AiGenerations.AddRange(previousGeneration, nextGeneration);
+        db.ContentDrafts.AddRange(previous, replacement);
+        await db.SaveChangesAsync();
+        return (product, previous, replacement);
+    }
+
+    [Fact]
+    public async Task QueuedDocument_FailedIndexCanRetryAndReleasesUploadedBytesOnSuccess()
+    {
+        var vectors = new FakeVectors { FailNextUpsert = true };
+        await using var factory = CreateFactory(new FakeContentGenerator(), vectors);
+        var (product, _, _) = await SeedPublicationAsync(factory);
+        using var client = factory.CreateClient();
+        using var upload = new MultipartFormDataContent();
+        var file = new ByteArrayContent(
+            System.Text.Encoding.UTF8.GetBytes("Bottle storage instructions. Keep the bottle dry.")
+        );
+        file.Headers.ContentType = new("text/plain");
+        upload.Add(file, "file", "guide.txt");
+        upload.Add(new StringContent(product.Id.ToString()), "productId");
+        var queued = await client.PostAsync("/api/document-jobs", upload);
+        Assert.Equal(HttpStatusCode.Accepted, queued.StatusCode);
+        var document = (await queued.Content.ReadFromJsonAsync<DocumentDto>())!;
+        var worker =
+            ActivatorUtilities.CreateInstance<ProductHub.Api.Services.DocumentIngestionWorker>(
+                factory.Services
+            );
+        Assert.True(await worker.RunNextAsync(default));
+        var failed = (await client.GetFromJsonAsync<DocumentDto>($"/api/documents/{document.Id}"))!;
+        Assert.Equal(DocumentIngestionStatus.Failed, failed.Status);
+        var retry = await client.PostAsync(
+            $"/api/products/{product.Id}/documents/{document.Id}/retry",
+            null
+        );
+        retry.EnsureSuccessStatusCode();
+        Assert.True(await worker.RunNextAsync(default));
+        var ready = (await client.GetFromJsonAsync<DocumentDto>($"/api/documents/{document.Id}"))!;
+        Assert.Equal(DocumentIngestionStatus.Completed, ready.Status);
+        Assert.Equal("Ready", ready.ProcessingStage);
+        using var scope = factory.Services.CreateScope();
+        var job = await scope
+            .ServiceProvider.GetRequiredService<ProductHubDbContext>()
+            .DocumentIngestionJobs.SingleAsync(j => j.DocumentId == document.Id);
+        Assert.Equal("Succeeded", job.Status);
+        Assert.Null(job.Content);
+    }
+
+    [Fact]
+    public async Task Comparison_CapturesInputsOnceAndReplaysWithoutDuplicateJobs()
+    {
+        var generator = new FakeContentGenerator();
+        await using var factory = CreateFactory(generator);
+        var (product, _, _) = await SeedPublicationAsync(factory);
+        using var client = factory.CreateClient();
+        var key = Guid.NewGuid().ToString();
+        var body = new
+        {
+            language = "de",
+            includeFacts = true,
+            topK = 5,
+            variants = new[]
+            {
+                new { model = "qwen3:8b", retrievalMode = "None" },
+                new { model = "llama3.1:8b", retrievalMode = "None" },
+            },
+        };
+        for (var index = 0; index < 2; index++)
+        {
+            using var request = new HttpRequestMessage(
+                HttpMethod.Post,
+                $"/api/products/{product.Id}/experiments"
+            )
+            {
+                Content = JsonContent.Create(body),
+            };
+            request.Headers.Add("Idempotency-Key", key);
+            Assert.Equal(HttpStatusCode.Accepted, (await client.SendAsync(request)).StatusCode);
+        }
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ProductHubDbContext>();
+        var commands = await db
+            .GenerationJobs.Where(j =>
+                j.ProductId == product.Id && j.IdempotencyKey.StartsWith("experiment:")
+            )
+            .Select(j => j.CommandJson)
+            .ToArrayAsync();
+        Assert.Equal(2, commands.Length);
+        await db
+            .Products.Where(p => p.Id == product.Id)
+            .ExecuteUpdateAsync(s => s.SetProperty(p => p.Name, "Changed after snapshot"));
+        foreach (var json in commands)
+        {
+            var command = System.Text.Json.JsonSerializer.Deserialize<GenerateDraftCommand>(json)!;
+            Assert.Equal(product.Name, command.FrozenContext!.Name);
+            await scope
+                .ServiceProvider.GetRequiredService<ContentGenerationService>()
+                .GenerateAsync(command, default);
+            Assert.Equal(product.Name, generator.LastContext!.Name);
+        }
+        await db.GenerationJobs.Where(j => j.ProductId == product.Id).ExecuteDeleteAsync();
+    }
+
+    [Fact]
+    public async Task SupersededSource_AppearsInImpactAndStaleQueue_AndRegenerationIsIdempotent()
+    {
+        await using var factory = CreateFactory(new FakeContentGenerator());
+        using var client = factory.CreateClient();
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ProductHubDbContext>();
+        var catalog = ProductHub.Domain.Catalogs.Catalog.Create(
+            $"Impact {Guid.NewGuid():N}",
+            "Source lifecycle"
+        );
+        var product = ProductHub.Domain.Products.Product.Create(
+            $"SRC-{Guid.NewGuid():N}",
+            "Bottle",
+            "Acme",
+            catalogId: catalog.Id,
+            null
+        );
+        var source = KnowledgeDocument.Start(
+            product.Id,
+            "old.txt",
+            "text/plain",
+            Guid.NewGuid().ToString("N")
+        );
+        var replacement = KnowledgeDocument.Start(
+            product.Id,
+            "new.txt",
+            "text/plain",
+            Guid.NewGuid().ToString("N")
+        );
+        source.Complete(["Bottle source instructions"]);
+        replacement.Complete(["Updated bottle instructions"]);
+        var generation = AiGeneration.Start(
+            product.Id,
+            Guid.NewGuid().ToString(),
+            "Ollama",
+            "qwen3:8b",
+            "product-description-v4",
+            "de",
+            GroundingMode.Rag,
+            "test",
+            5
+        );
+        generation.RecordRetrieval(
+            1,
+            1,
+            1,
+            System.Text.Json.JsonSerializer.Serialize(
+                new[] { new RetrievalSourceDto(source.Id, source.FileName, "old.txt#chunk-0", .9f) }
+            )
+        );
+        generation.Complete(1, 1);
+        var draft = ContentDraft.Create(
+            product.Id,
+            "de",
+            "Published source content",
+            "Short",
+            "Long",
+            [],
+            generation.Id
+        );
+        draft.RecordRevision("AI", null);
+        draft.Approve();
+        draft.MarkCurrent();
+        source.SupersedeWith(replacement);
+        db.Catalogs.Add(catalog);
+        db.Products.Add(product);
+        db.KnowledgeDocuments.AddRange(source, replacement);
+        db.AiGenerations.Add(generation);
+        db.ContentDrafts.Add(draft);
+        await db.SaveChangesAsync();
+        var queue =
+            await client.GetFromJsonAsync<ProductHub.Application.Catalogs.ReviewQueueResult>(
+                $"/api/catalogs/{catalog.Id}/review-queue?filter=stale&language=de"
+            );
+        Assert.Single(queue!.Items);
+        Assert.True(queue.Items[0].StaleContent);
+        var impact = await client.GetAsync(
+            $"/api/products/{product.Id}/documents/{source.Id}/impact"
+        );
+        impact.EnsureSuccessStatusCode();
+        using var json = System.Text.Json.JsonDocument.Parse(
+            await impact.Content.ReadAsStringAsync()
+        );
+        Assert.Equal(1, json.RootElement.GetArrayLength());
+        var key = Guid.NewGuid().ToString();
+        for (var index = 0; index < 2; index++)
+        {
+            using var request = new HttpRequestMessage(
+                HttpMethod.Post,
+                $"/api/products/{product.Id}/documents/{source.Id}/regenerate"
+            );
+            request.Headers.Add("Idempotency-Key", key);
+            Assert.Equal(HttpStatusCode.Accepted, (await client.SendAsync(request)).StatusCode);
+        }
+        Assert.Equal(1, await db.GenerationJobs.CountAsync(j => j.ProductId == product.Id));
+        await db.GenerationJobs.Where(j => j.ProductId == product.Id).ExecuteDeleteAsync();
+    }
+
     private WebApplicationFactory<Program> CreateFactory(
         IContentGenerator generator,
         FakeVectors? vectors = null
@@ -870,6 +1217,7 @@ public sealed class ContentDraftApiTests(SqlServerFixture database)
     private sealed class FakeVectors : IVectorStore
     {
         public IReadOnlyList<VectorSearchHit> Hits { get; set; } = [];
+        public bool FailNextUpsert { get; set; }
 
         public Task<IReadOnlyList<VectorSearchHit>> SearchAsync(
             ReadOnlyMemory<float> vector,
@@ -878,8 +1226,15 @@ public sealed class ContentDraftApiTests(SqlServerFixture database)
             CancellationToken ct
         ) => Task.FromResult(Hits);
 
-        public Task UpsertAsync(IReadOnlyList<VectorDocument> documents, CancellationToken ct) =>
-            Task.CompletedTask;
+        public Task UpsertAsync(IReadOnlyList<VectorDocument> documents, CancellationToken ct)
+        {
+            if (FailNextUpsert)
+            {
+                FailNextUpsert = false;
+                throw new IOException("Simulated index failure");
+            }
+            return Task.CompletedTask;
+        }
 
         public Task DeleteDocumentAsync(Guid documentId, CancellationToken ct) =>
             Task.CompletedTask;

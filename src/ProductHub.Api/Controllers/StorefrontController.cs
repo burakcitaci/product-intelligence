@@ -14,7 +14,9 @@ public sealed class StorefrontController(ProductHubDbContext db) : ControllerBas
     public async Task<ActionResult<IReadOnlyList<StorefrontProductResponse>>> List(
         Guid catalogId,
         [FromQuery] string language = "de",
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        int page = 1,
+        int pageSize = 24
     )
     {
         language = language.Trim().ToLowerInvariant();
@@ -26,10 +28,17 @@ public sealed class StorefrontController(ProductHubDbContext db) : ControllerBas
                     Detail = "Language must be 'de' or 'en'.",
                 }
             );
+        if (page < 1 || pageSize is < 1 or > 100)
+            return BadRequest(new ProblemDetails { Detail = "Invalid page or page size." });
+        var total = await db.Products.CountAsync(p => p.CatalogId == catalogId, cancellationToken);
+        Response.Headers["X-Total-Count"] = total.ToString();
         var products = await db
             .Products.AsNoTracking()
             .Where(x => x.CatalogId == catalogId)
             .OrderBy(x => x.Name)
+            .ThenBy(x => x.Id)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
             .ToListAsync(cancellationToken);
         var ids = products.Select(x => x.Id).ToArray();
         var current = await db

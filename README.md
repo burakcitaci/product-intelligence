@@ -63,6 +63,18 @@ Open:
 
 Application logs and frontend process information are written to `.run/`.
 
+### Open the UI from another device at home
+
+Use your computer's LAN IPv4 address in `PRODUCTHUB_LAN_HOST`. On Windows, run the launcher from Git Bash and find the Wi-Fi or Ethernet IPv4 address with `ipconfig`.
+
+```bash
+PRODUCTHUB_LAN_HOST=192.168.1.50 bash ./scripts/start-producthub.sh --skip-build
+```
+
+Use `--skip-build` when the Docker services have already been built. Open `http://192.168.1.50:5173` with your actual address on a device connected to the same home network. The launcher builds the UI and serves it on that address. The UI forwards `/api/` requests to the loopback API, so the browser uses one address for both the page and sign-in.
+
+If a device cannot connect, check whether the host firewall allows inbound TCP `5173` from your home subnet. Use LAN mode on a trusted network and keep the port local to that network.
+
 ## Demo accounts
 
 | Role | Email | Password |

@@ -2,6 +2,7 @@ using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using ProductHub.Application.Abstractions;
 using ProductHub.Application.Content;
+using ProductHub.Application.Products;
 using ProductHub.Domain.Content;
 using ProductHub.Domain.Products;
 
@@ -33,7 +34,9 @@ internal sealed class ContentGenerationStore(ProductHubDbContext dbContext)
     ) =>
         dbContext
             .ContentDrafts.AsNoTracking()
-            .SingleOrDefaultAsync(x => x.GenerationId == generationId, cancellationToken);
+            .Where(x => x.GenerationId == generationId && x.SourceDraftId == null)
+            .OrderBy(x => x.CreatedAt)
+            .FirstOrDefaultAsync(cancellationToken);
 
     public Task<ContentDraft?> GetDraftAsync(Guid draftId, CancellationToken cancellationToken) =>
         dbContext
@@ -84,10 +87,69 @@ internal sealed class ContentGenerationStore(ProductHubDbContext dbContext)
         {
             await dbContext.SaveChangesAsync(cancellationToken);
         }
+        catch (DbUpdateConcurrencyException)
+        {
+            throw new ConflictException(
+                "This draft changed in another session. Reload it before saving or reviewing."
+            );
+        }
         catch (DbUpdateException ex)
             when (ex.InnerException is SqlException { Number: 2601 or 2627 })
         {
+            if (
+                !dbContext
+                    .ChangeTracker.Entries<AiGeneration>()
+                    .Any(e => e.State == EntityState.Added)
+            )
+                throw new ConflictException(
+                    "The published version changed in another session. Reload and retry."
+                );
             throw new DuplicateIdempotencyKeyException(ex);
         }
+    }
+
+    public async Task PublishAsync(ContentDraft draft, CancellationToken cancellationToken)
+    {
+        var expectedVersion = dbContext.Entry(draft).Property(x => x.Version).OriginalValue;
+        var publishedVersion = draft.Version + 1;
+        // The retry strategy repeats database statements, without accepting tracked changes before commit.
+        await dbContext
+            .Database.CreateExecutionStrategy()
+            .ExecuteAsync(async () =>
+            {
+                await using var transaction = await dbContext.Database.BeginTransactionAsync(
+                    System.Data.IsolationLevel.Serializable,
+                    cancellationToken
+                );
+                await dbContext
+                    .ContentDrafts.Where(x =>
+                        x.ProductId == draft.ProductId
+                        && x.Language == draft.Language
+                        && x.IsCurrent
+                        && x.Id != draft.Id
+                    )
+                    .ExecuteUpdateAsync(
+                        s =>
+                            s.SetProperty(x => x.IsCurrent, false)
+                                .SetProperty(x => x.Version, x => x.Version + 1),
+                        cancellationToken
+                    );
+                var updated = await dbContext
+                    .ContentDrafts.Where(x => x.Id == draft.Id && x.Version == expectedVersion)
+                    .ExecuteUpdateAsync(
+                        s =>
+                            s.SetProperty(x => x.IsCurrent, true)
+                                .SetProperty(x => x.Status, draft.Status)
+                                .SetProperty(x => x.ClaimReviewJson, draft.ClaimReviewJson)
+                                .SetProperty(x => x.Version, publishedVersion),
+                        cancellationToken
+                    );
+                if (updated != 1)
+                    throw new ConflictException(
+                        "This draft changed in another session. Reload before publishing."
+                    );
+                await transaction.CommitAsync(cancellationToken);
+            });
+        await dbContext.Entry(draft).ReloadAsync(cancellationToken);
     }
 }

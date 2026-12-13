@@ -49,7 +49,10 @@ if (
     !builder.Configuration.GetValue<bool>("Ai:DisableJobWorker")
     && !builder.Environment.IsEnvironment("Testing")
 )
+{
     builder.Services.AddHostedService<ProductHub.Api.Services.GenerationJobWorker>();
+    builder.Services.AddHostedService<ProductHub.Api.Services.DocumentIngestionWorker>();
+}
 
 var app = builder.Build();
 
@@ -58,8 +61,7 @@ if (
         builder.Configuration["OTEL_EXPORTER_OTLP_ENDPOINT"]
             ?? builder.Configuration["OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"]
             ?? builder.Configuration["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"]
-    )
-    && !string.IsNullOrWhiteSpace(builder.Configuration["OTEL_EXPORTER_OTLP_HEADERS"])
+    ) && !string.IsNullOrWhiteSpace(builder.Configuration["OTEL_EXPORTER_OTLP_HEADERS"])
 )
 {
     app.Logger.LogInformation(

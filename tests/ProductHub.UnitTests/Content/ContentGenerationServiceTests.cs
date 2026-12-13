@@ -471,6 +471,77 @@ public sealed class ContentGenerationServiceTests
         }
     }
 
+    [Fact]
+    public async Task Editing_PreservesOriginalAndRejectsStaleVersion()
+    {
+        var store = new FakeStore { Product = Product.Create("HISTORY-1", "Bottle", "Acme") };
+        var service = CreateService(store, new FakeGenerator());
+        var original = await service.GenerateAsync(
+            new(store.Product.Id, "de", "history", "trace"),
+            default
+        );
+        var updated = await service.UpdateDraftAsync(
+            original.Id,
+            new(
+                "Edited title",
+                original.ShortDescription,
+                original.LongDescription,
+                original.Highlights,
+                original.Version,
+                "editor"
+            ),
+            default
+        );
+        var revisions = await service.GetRevisionsAsync(original.Id, default);
+        Assert.Equal(2, revisions.Count);
+        Assert.Equal(original.Title, revisions.Single(r => r.Origin == "AI").Title);
+        Assert.Equal("editor", revisions.Single(r => r.Origin == "Edit").AuthorId);
+        await Assert.ThrowsAsync<ConflictException>(() =>
+            service.UpdateDraftAsync(
+                original.Id,
+                new(
+                    "Stale edit",
+                    original.ShortDescription,
+                    original.LongDescription,
+                    original.Highlights,
+                    original.Version
+                ),
+                default
+            )
+        );
+        Assert.Equal("Edited title", store.Draft!.Title);
+        Assert.True(updated.Version > original.Version);
+    }
+
+    [Fact]
+    public async Task Approval_RequiresExplicitPublishing_AndRestorationCreatesPendingCopy()
+    {
+        var store = new FakeStore { Product = Product.Create("HISTORY-2", "Bottle", "Acme") };
+        var service = CreateService(store, new FakeGenerator());
+        var original = await service.GenerateAsync(
+            new(store.Product.Id, "de", "copy", "trace"),
+            default
+        );
+        var approved = await service.ReviewAsync(
+            original.Id,
+            true,
+            default,
+            true,
+            "reviewer",
+            original.Version
+        );
+        Assert.False(approved.IsCurrent);
+        var published = await service.SetCurrentAsync(original.Id, default, approved.Version);
+        Assert.True(published.IsCurrent);
+        var copy = await service.CopyAsync(original.Id, original.Version, "editor", default);
+        Assert.NotEqual(original.Id, copy.Id);
+        Assert.Equal(original.Id, copy.SourceDraftId);
+        Assert.Equal(original.Title, copy.Title);
+        Assert.False(copy.IsCurrent);
+        Assert.Equal(ContentDraftStatus.PendingReview, copy.Status);
+        Assert.False(copy.Review!.WarningsAcknowledged);
+    }
+
     private sealed class FakeStore : IContentGenerationStore
     {
         public Product Product { get; init; } = null!;
@@ -535,6 +606,12 @@ public sealed class ContentGenerationServiceTests
         {
             Draft = draft;
             return Task.CompletedTask;
+        }
+
+        public Task PublishAsync(ContentDraft draft, CancellationToken cancellationToken)
+        {
+            draft.MarkCurrent();
+            return SaveChangesAsync(cancellationToken);
         }
 
         public Task SaveChangesAsync(CancellationToken cancellationToken)

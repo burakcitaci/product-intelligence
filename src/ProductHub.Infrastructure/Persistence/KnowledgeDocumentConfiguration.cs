@@ -20,7 +20,8 @@ internal sealed class KnowledgeDocumentConfiguration : IEntityTypeConfiguration<
         b.Property(x => x.Sha256).HasMaxLength(64).IsRequired();
         b.HasIndex(x => new { x.ProductId, x.CreatedAt });
         b.HasIndex(x => new { x.ProductId, x.Sha256 }).IsUnique();
-        b.Property(x => x.Status).HasConversion<string>().HasMaxLength(30);
+        b.Property(x => x.Status).HasConversion<string>().HasMaxLength(30).IsConcurrencyToken();
+        b.Property(x => x.ProcessingStage).HasMaxLength(30).HasDefaultValue("Queued");
         b.Property(x => x.ErrorCode).HasMaxLength(100);
         b.Property(x => x.ExtractionVersion).HasMaxLength(100).IsRequired();
         b.Property(x => x.SupersededByDocumentId).IsConcurrencyToken();
@@ -40,5 +41,22 @@ internal sealed class DocumentChunkConfiguration : IEntityTypeConfiguration<Docu
         b.HasKey(x => x.Id);
         b.Property(x => x.Text).HasColumnType("nvarchar(max)").IsRequired();
         b.HasIndex(x => new { x.DocumentId, x.Ordinal }).IsUnique();
+    }
+}
+
+internal sealed class DocumentIngestionJobConfiguration
+    : IEntityTypeConfiguration<DocumentIngestionJob>
+{
+    public void Configure(EntityTypeBuilder<DocumentIngestionJob> b)
+    {
+        b.ToTable("DocumentIngestionJobs");
+        b.HasKey(x => x.DocumentId);
+        b.HasOne<KnowledgeDocument>()
+            .WithOne()
+            .HasForeignKey<DocumentIngestionJob>(x => x.DocumentId)
+            .OnDelete(DeleteBehavior.Cascade);
+        b.Property(x => x.Status).HasMaxLength(30).IsConcurrencyToken();
+        b.Property(x => x.LeaseToken).IsConcurrencyToken();
+        b.HasIndex(x => x.Status);
     }
 }
