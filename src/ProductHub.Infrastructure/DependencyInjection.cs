@@ -33,7 +33,10 @@ public static class DependencyInjection
         );
         services.AddScoped<IProductRepository, ProductRepository>();
         services.AddScoped<ICatalogRepository, CatalogRepository>();
-        services.AddScoped<IContentGenerationStore, ContentGenerationStore>();
+        services.AddScoped<ICatalogLookup>(services => services.GetRequiredService<ICatalogRepository>());
+        services.AddScoped<ContentGenerationStore>();
+        services.AddScoped<IContentGenerationStore>(services => services.GetRequiredService<ContentGenerationStore>());
+        services.AddScoped<IDraftStore>(services => services.GetRequiredService<ContentGenerationStore>());
         services.AddScoped<
             IGenerationAuditReader,
             ProductHub.Infrastructure.Content.GenerationAuditReader
@@ -44,23 +47,23 @@ public static class DependencyInjection
         >();
         services.AddScoped<IKnowledgeDocumentStore, KnowledgeDocumentStore>();
         services.AddScoped<IDocumentIngestionQueue, DocumentIngestionQueue>();
+        services.AddScoped<IDocumentIngestionLeases, DocumentIngestionLeases>();
         services.AddScoped<IAgentWorkflowStore, AgentWorkflowStore>();
+        services.AddScoped<ProductHub.Application.Users.IAccountCredentials, Security.AccountCredentials>();
+        services.AddScoped<IDraftWorkspaceReader, Content.DraftWorkspaceReader>();
+        services.AddScoped<IStorefrontReader, Content.StorefrontReader>();
+        services.AddScoped<ISourceImpactReader, Content.SourceImpactReader>();
+        services.AddScoped<IGenerationReadinessProbe, Content.GenerationReadinessProbe>();
+        services.AddScoped<IGenerationComparisonStore, Content.GenerationComparisonStore>();
+        services.AddScoped<IGenerationJobLeases, Content.GenerationJobLeases>();
         services
             .AddOptions<AiSettings>()
             .Bind(configuration.GetSection(AiSettings.SectionName))
             .Validate(x => x.Provider == "Ollama", "Only the Ollama provider is supported in M2.")
-            .Validate(
-                x => x.Endpoint.Scheme is "http" or "https",
-                "AI endpoint must be HTTP or HTTPS."
-            )
             .Validate(x => !string.IsNullOrWhiteSpace(x.Model), "AI model is required.")
             .Validate(
                 x => x.Models.Length > 0 && x.Models.Contains(x.Model),
                 "AI models must include the default model."
-            )
-            .Validate(
-                x => x.TimeoutSeconds is >= 1 and <= 600,
-                "AI timeout must be between 1 and 600 seconds."
             )
             .Validate(
                 x => float.IsFinite(x.Temperature) && x.Temperature is >= 0 and <= 2,
@@ -71,12 +74,24 @@ public static class DependencyInjection
                 "AI output token limit must be 128–16384."
             )
             .ValidateOnStart();
+        services.AddOptions<OllamaGenerationSettings>()
+            .Bind(configuration.GetSection(AiSettings.SectionName))
+            .Validate(
+                x => x.Endpoint.Scheme is "http" or "https",
+                "AI endpoint must be HTTP or HTTPS."
+            )
+            .Validate(
+                x => x.TimeoutSeconds is >= 1 and <= 600,
+                "AI timeout must be between 1 and 600 seconds."
+            )
+            .ValidateOnStart();
         services.AddSingleton<IChatClient>(provider =>
         {
             var ai = provider
                 .GetRequiredService<Microsoft.Extensions.Options.IOptions<AiSettings>>()
                 .Value;
-            return new OllamaApiClient(ai.Endpoint, ai.Model);
+            var ollama = provider.GetRequiredService<Microsoft.Extensions.Options.IOptions<OllamaGenerationSettings>>().Value;
+            return new OllamaApiClient(ollama.Endpoint, ai.Model);
         });
         services.AddScoped<IContentGenerator, OllamaContentGenerator>();
         services.AddScoped<IAgentPlanner, OllamaAgentPlanner>();
@@ -95,23 +110,26 @@ public static class DependencyInjection
         services
             .AddOptions<RagSettings>()
             .Bind(configuration.GetSection(RagSettings.SectionName))
-            .Validate(x => x.VectorSize > 0, "RAG vector size must be positive.")
             .Validate(
                 x => x.ChunkSize > 100 && x.ChunkOverlap >= 0 && x.ChunkOverlap < x.ChunkSize,
                 "RAG chunk settings are invalid."
             )
             .ValidateOnStart();
+        services.AddOptions<KnowledgeProviderSettings>()
+            .Bind(configuration.GetSection(RagSettings.SectionName))
+            .Validate(x => x.VectorSize > 0, "RAG vector size must be positive.")
+            .ValidateOnStart();
         services.AddSingleton<IDocumentTextExtractor, LocalDocumentTextExtractor>();
         services.AddHttpClient<ITextEmbeddingGenerator, OllamaEmbeddingGenerator>(
             (provider, client) =>
                 client.BaseAddress = provider
-                    .GetRequiredService<Microsoft.Extensions.Options.IOptions<RagSettings>>()
+                    .GetRequiredService<Microsoft.Extensions.Options.IOptions<KnowledgeProviderSettings>>()
                     .Value.OllamaEndpoint
         );
         services.AddHttpClient<IVectorStore, QdrantVectorStore>(
             (provider, client) =>
                 client.BaseAddress = provider
-                    .GetRequiredService<Microsoft.Extensions.Options.IOptions<RagSettings>>()
+                    .GetRequiredService<Microsoft.Extensions.Options.IOptions<KnowledgeProviderSettings>>()
                     .Value.QdrantEndpoint
         );
         return services;

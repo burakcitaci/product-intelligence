@@ -40,7 +40,8 @@ public sealed class DocumentIngestionService(
     public async Task<DocumentDto> ProcessAsync(
         Guid documentId,
         byte[] content,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        Guid? lease = null
     )
     {
         var document =
@@ -51,7 +52,7 @@ public sealed class DocumentIngestionService(
         try
         {
             document.SetProcessingStage("Extracting");
-            await store.SaveChangesAsync(cancellationToken);
+            await store.SaveProcessingAsync(documentId, lease, cancellationToken);
             var extracted = await extractor.ExtractAsync(
                 document.FileName,
                 document.ContentType,
@@ -64,7 +65,7 @@ public sealed class DocumentIngestionService(
                 settings.Value.ChunkOverlap
             );
             document.SetProcessingStage("Embedding");
-            await store.SaveChangesAsync(cancellationToken);
+            await store.SaveProcessingAsync(documentId, lease, cancellationToken);
             var generated = await embeddings.GenerateAsync(chunks, cancellationToken);
             if (generated.Count != chunks.Count)
                 throw new DocumentIngestionException(
@@ -95,22 +96,22 @@ public sealed class DocumentIngestionService(
                 cancellationToken
             );
             document.Complete();
-            await store.SaveChangesAsync(cancellationToken);
+            await store.SaveProcessingAsync(documentId, lease, cancellationToken);
             return Map(document);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            await PersistFailureAsync(document, "cancelled");
+            await PersistFailureAsync(document, lease, "cancelled");
             throw;
         }
         catch (DocumentIngestionException exception)
         {
-            await PersistFailureAsync(document, exception.ErrorCode);
+            await PersistFailureAsync(document, lease, exception.ErrorCode);
             throw;
         }
         catch (Exception exception)
         {
-            await PersistFailureAsync(document, "ingestion-failed");
+            await PersistFailureAsync(document, lease, "ingestion-failed");
             throw new DocumentIngestionException(
                 "ingestion-failed",
                 "Document ingestion failed.",
@@ -220,20 +221,28 @@ public sealed class DocumentIngestionService(
             throw new ValidationException(errors);
     }
 
-    private async Task PersistFailureAsync(KnowledgeDocument document, string code)
+    private async Task PersistFailureAsync(KnowledgeDocument document, Guid? lease, string code)
     {
-        document.Fail(code);
+        var chunkIds = document.Chunks.Select(chunk => chunk.Id).ToArray();
         try
         {
-            await store.SaveChangesAsync(CancellationToken.None);
+            await store.RecordProcessingFailureAsync(document, lease, code, CancellationToken.None);
         }
         catch (Exception exception)
         {
-            logger.LogError(
-                exception,
-                "Failed to persist document ingestion failure {DocumentId}.",
-                document.Id
-            );
+            logger.LogError(exception, "Failed to persist document ingestion failure {DocumentId}.", document.Id);
+        }
+        try
+        {
+            if (chunkIds.Length == 0)
+                return;
+            var persisted = await store.GetChunksAsync(chunkIds, CancellationToken.None);
+            await vectors.DeleteChunksAsync(
+                chunkIds.Where(id => !persisted.ContainsKey(id)).ToArray(), CancellationToken.None);
+        }
+        catch (Exception exception)
+        {
+            logger.LogWarning(exception, "Could not remove unpublished vectors for {DocumentId}.", document.Id);
         }
     }
 

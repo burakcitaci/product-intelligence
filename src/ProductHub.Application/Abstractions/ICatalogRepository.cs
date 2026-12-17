@@ -3,10 +3,14 @@ using ProductHub.Domain.Catalogs;
 
 namespace ProductHub.Application.Abstractions;
 
-public interface ICatalogRepository
+public interface ICatalogLookup
+{
+    Task<bool> ExistsAsync(Guid id, CancellationToken cancellationToken);
+}
+
+public interface ICatalogRepository : ICatalogLookup
 {
     Task AddAsync(Catalog catalog, CancellationToken cancellationToken);
-    Task<bool> ExistsAsync(Guid id, CancellationToken cancellationToken);
     Task<bool> NameExistsAsync(string name, CancellationToken cancellationToken);
     Task<IReadOnlyList<(Catalog Catalog, int ProductCount)>> ListAsync(
         CancellationToken cancellationToken

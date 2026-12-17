@@ -9,7 +9,7 @@ using ProductHub.Domain.Products;
 namespace ProductHub.Infrastructure.Persistence;
 
 internal sealed class ContentGenerationStore(ProductHubDbContext dbContext)
-    : IContentGenerationStore
+    : IContentGenerationStore, IDraftStore
 {
     public Task<Product?> GetProductAsync(Guid productId, CancellationToken cancellationToken) =>
         dbContext
@@ -48,15 +48,6 @@ internal sealed class ContentGenerationStore(ProductHubDbContext dbContext)
         CancellationToken cancellationToken
     ) => dbContext.ContentDrafts.SingleOrDefaultAsync(x => x.Id == draftId, cancellationToken);
 
-    public async Task<IReadOnlyList<ContentDraft>> ListDraftsForUpdateAsync(
-        Guid productId,
-        string language,
-        CancellationToken cancellationToken
-    ) =>
-        await dbContext
-            .ContentDrafts.Where(x => x.ProductId == productId && x.Language == language)
-            .ToListAsync(cancellationToken);
-
     public Task<AiGeneration?> GetGenerationByIdAsync(
         Guid generationId,
         CancellationToken cancellationToken
@@ -80,6 +71,30 @@ internal sealed class ContentGenerationStore(ProductHubDbContext dbContext)
 
     public Task AddDraftAsync(ContentDraft draft, CancellationToken cancellationToken) =>
         dbContext.ContentDrafts.AddAsync(draft, cancellationToken).AsTask();
+
+    public async Task RecordFailureAsync(
+        AiGeneration generation, string errorCode, CancellationToken cancellationToken
+    )
+    {
+        var stagedDrafts = dbContext.ChangeTracker.Entries<ContentDraft>()
+            .Where(entry => entry.State == EntityState.Added && entry.Entity.GenerationId == generation.Id)
+            .ToArray();
+        foreach (var draft in stagedDrafts)
+            draft.State = EntityState.Detached;
+        dbContext.Entry(generation).State = EntityState.Detached;
+        generation.Fail(errorCode);
+        await dbContext.AiGenerations
+            .Where(x => x.Id == generation.Id && x.Status == AiGenerationStatus.InProgress)
+            .ExecuteUpdateAsync(set => set
+                .SetProperty(x => x.Status, generation.Status)
+                .SetProperty(x => x.CompletedAt, generation.CompletedAt)
+                .SetProperty(x => x.DurationMs, generation.DurationMs)
+                .SetProperty(x => x.ErrorCode, generation.ErrorCode)
+                .SetProperty(x => x.RetrievalStatus, generation.RetrievalStatus)
+                .SetProperty(x => x.RetrievalDurationMs, generation.RetrievalDurationMs)
+                .SetProperty(x => x.RetrievalErrorCode, generation.RetrievalErrorCode),
+                cancellationToken);
+    }
 
     public async Task SaveChangesAsync(CancellationToken cancellationToken)
     {

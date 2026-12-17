@@ -5,12 +5,16 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using ProductHub.Application.Abstractions;
 using ProductHub.Application.Content;
 using ProductHub.Application.Knowledge;
 using ProductHub.Application.Products;
+using ProductHub.Domain.Agents;
 using ProductHub.Domain.Content;
 using ProductHub.Domain.Knowledge;
+using ProductHub.Domain.Users;
 using ProductHub.Infrastructure.Persistence;
+using ProductHub.Infrastructure.Security;
 
 namespace ProductHub.IntegrationTests;
 
@@ -846,7 +850,7 @@ public sealed class ContentDraftApiTests(SqlServerFixture database)
                 .ServiceProvider.GetRequiredService<ProductHubDbContext>()
                 .ContentDrafts.Where(d => d.Id == replacement.Id)
                 .ExecuteUpdateAsync(s => s.SetProperty(d => d.Version, d => d.Version + 1));
-        var service = scope.ServiceProvider.GetRequiredService<ContentGenerationService>();
+        var service = scope.ServiceProvider.GetRequiredService<DraftCommands>();
         await Assert.ThrowsAsync<ConflictException>(() =>
             service.SetCurrentAsync(stale.Id, default, stale.Version)
         );
@@ -1045,7 +1049,7 @@ public sealed class ContentDraftApiTests(SqlServerFixture database)
                 new { model = "llama3.1:8b", retrievalMode = "None" },
             },
         };
-        for (var index = 0; index < 2; index++)
+        async Task<ComparisonQueued> SubmitAsync()
         {
             using var request = new HttpRequestMessage(
                 HttpMethod.Post,
@@ -1055,8 +1059,14 @@ public sealed class ContentDraftApiTests(SqlServerFixture database)
                 Content = JsonContent.Create(body),
             };
             request.Headers.Add("Idempotency-Key", key);
-            Assert.Equal(HttpStatusCode.Accepted, (await client.SendAsync(request)).StatusCode);
+            using var response = await client.SendAsync(request);
+            Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+            return (await response.Content.ReadFromJsonAsync<ComparisonQueued>())!;
         }
+        var accepted = await Task.WhenAll(SubmitAsync(), SubmitAsync());
+        Assert.Equal(2, accepted[0].Jobs.Length);
+        Assert.Equal(accepted[0].Jobs, accepted[1].Jobs);
+        Assert.Equal(accepted[0].Jobs, (await SubmitAsync()).Jobs);
         using var scope = factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<ProductHubDbContext>();
         var commands = await db
@@ -1180,6 +1190,149 @@ public sealed class ContentDraftApiTests(SqlServerFixture database)
         await db.GenerationJobs.Where(j => j.ProductId == product.Id).ExecuteDeleteAsync();
     }
 
+    [Fact]
+    public async Task Login_PreservesCredentialValidationAndCookieLifetime()
+    {
+        await using var factory = CreateFactory(new FakeContentGenerator());
+        const string password = "test-login-password";
+        var email = $"{Guid.NewGuid():N}@example.test";
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ProductHubDbContext>();
+        db.AppUsers.Add(AppUser.Create(email, "Test User", PasswordService.Hash(password), AppUserRole.User));
+        await db.SaveChangesAsync();
+        using var client = factory.CreateClient();
+        using var invalid = await client.PostAsJsonAsync("/api/auth/login", new { email, password = "bad" });
+        Assert.Equal(HttpStatusCode.Unauthorized, invalid.StatusCode);
+        using var session = await client.PostAsJsonAsync("/api/auth/login",
+            new { email = $" {email.ToUpperInvariant()} ", password });
+        Assert.Equal(HttpStatusCode.OK, session.StatusCode);
+        Assert.DoesNotContain("expires=", Assert.Single(session.Headers.GetValues("Set-Cookie")),
+            StringComparison.OrdinalIgnoreCase);
+        using var persistent = await client.PostAsJsonAsync("/api/auth/login",
+            new { email, password, rememberMe = true });
+        Assert.Equal(HttpStatusCode.OK, persistent.StatusCode);
+        Assert.Contains("expires=", Assert.Single(persistent.Headers.GetValues("Set-Cookie")),
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task GenerationFailure_LeavesStagedCancelledDraftUncommitted()
+    {
+        await using var factory = CreateFactory(new FakeContentGenerator());
+        var (product, _, _) = await SeedPublicationAsync(factory);
+        using var scope = factory.Services.CreateScope();
+        var store = scope.ServiceProvider.GetRequiredService<IContentGenerationStore>();
+        var key = Guid.NewGuid().ToString();
+        var generation = AiGeneration.Start(
+            product.Id, key, "Ollama", "qwen3:8b", "test", "en", GroundingMode.FactsOnly, key);
+        await store.AddGenerationAsync(generation, default);
+        await store.SaveChangesAsync(default);
+        generation.Complete(3, 5);
+        var draft = ContentDraft.Create(product.Id, "en", "Draft", "Short", "Long", [], generation.Id);
+        await store.AddDraftAsync(draft, default);
+        using var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => store.SaveChangesAsync(cancel.Token));
+        await store.RecordFailureAsync(generation, "cancelled", default);
+        await store.SaveChangesAsync(default);
+
+        using var check = factory.Services.CreateScope();
+        var db = check.ServiceProvider.GetRequiredService<ProductHubDbContext>();
+        var saved = await db.AiGenerations.SingleAsync(g => g.Id == generation.Id);
+        Assert.Equal(AiGenerationStatus.Failed, saved.Status);
+        Assert.Equal("cancelled", saved.ErrorCode);
+        Assert.False(await db.ContentDrafts.AnyAsync(d => d.Id == draft.Id));
+        await Assert.ThrowsAsync<ConflictException>(() =>
+            check.ServiceProvider.GetRequiredService<ContentGenerationService>()
+                .GenerateAsync(new(product.Id, "en", key, key), default));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AgentDecision_ConcurrentSnapshotsCommitOneOutcome(bool approveFirst)
+    {
+        await using var factory = CreateFactory(new FakeContentGenerator());
+        var (product, _, _) = await SeedPublicationAsync(factory);
+        using var approvalScope = factory.Services.CreateScope();
+        var approvalStore = approvalScope.ServiceProvider.GetRequiredService<IAgentWorkflowStore>();
+        var workflow = AgentWorkflow.Start(product.Id, "Rename product");
+        workflow.RequestApproval("[]", "[]", "{}");
+        await approvalStore.AddAsync(workflow, default);
+        await approvalStore.SaveChangesAsync(default);
+        using var rejectionScope = factory.Services.CreateScope();
+        var rejectionStore = rejectionScope.ServiceProvider.GetRequiredService<IAgentWorkflowStore>();
+        var rejected = (await rejectionStore.GetAsync(workflow.Id, default))!;
+        var productForUpdate = (await approvalStore.GetProductAsync(product.Id, true, default))!;
+        productForUpdate.UpdateDetails("Approved name", product.Brand, product.CategoryId, productForUpdate.Attributes);
+        workflow.Approve();
+        rejected.Reject();
+
+        var winner = approveFirst ? approvalStore : rejectionStore;
+        var loser = approveFirst ? rejectionStore : approvalStore;
+        await winner.SaveChangesAsync(default);
+        await Assert.ThrowsAsync<ConflictException>(() => loser.SaveChangesAsync(default));
+
+        using var check = factory.Services.CreateScope();
+        var db = check.ServiceProvider.GetRequiredService<ProductHubDbContext>();
+        Assert.Equal(approveFirst ? AgentWorkflowStatus.Completed : AgentWorkflowStatus.Rejected,
+            (await db.AgentWorkflows.SingleAsync(w => w.Id == workflow.Id)).Status);
+        Assert.Equal(approveFirst ? "Approved name" : product.Name,
+            (await db.Products.SingleAsync(p => p.Id == product.Id)).Name);
+    }
+
+    [Fact]
+    public async Task DocumentRetry_ExpiredAttemptCannotPublishOverReplacement()
+    {
+        var vectors = new FakeVectors();
+        var indexing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        vectors.BeforeUpsert = async () =>
+        {
+            vectors.BeforeUpsert = null;
+            indexing.SetResult();
+            await resume.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        };
+        await using var factory = CreateFactory(new FakeContentGenerator(), vectors);
+        var (product, _, _) = await SeedPublicationAsync(factory);
+        using var admin = factory.Services.CreateScope();
+        var db = admin.ServiceProvider.GetRequiredService<ProductHubDbContext>();
+        var queue = admin.ServiceProvider.GetRequiredService<IDocumentIngestionQueue>();
+        var leases = admin.ServiceProvider.GetRequiredService<IDocumentIngestionLeases>();
+        var doc = await queue.EnqueueAsync(
+            new(product.Id, "guide.txt", "text/plain", "Store the bottle upright."u8.ToArray()), default);
+        var attempt = (await leases.ClaimAsync(default))!;
+        Assert.Equal(doc.Id, attempt.DocumentId);
+        using var oldScope = factory.Services.CreateScope();
+        var oldAttempt = oldScope.ServiceProvider.GetRequiredService<DocumentIngestionService>()
+            .ProcessAsync(doc.Id, attempt.Content!, default, attempt.Token);
+        try
+        {
+            await indexing.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            await db.DocumentIngestionJobs.Where(j => j.DocumentId == doc.Id)
+                .ExecuteUpdateAsync(set => set.SetProperty(j => j.LeaseExpiresAt, DateTimeOffset.UtcNow.AddMinutes(-1)));
+            Assert.Null(await leases.ClaimAsync(default));
+            using var retryScope = factory.Services.CreateScope();
+            await retryScope.ServiceProvider.GetRequiredService<IDocumentIngestionQueue>()
+                .RetryAsync(product.Id, doc.Id, default);
+            var worker = ActivatorUtilities.CreateInstance<ProductHub.Api.Services.DocumentIngestionWorker>(factory.Services);
+            Assert.True(await worker.RunNextAsync(default));
+        }
+        finally
+        {
+            resume.TrySetResult();
+        }
+        await Assert.ThrowsAsync<DocumentIngestionException>(() => oldAttempt);
+        var saved = await db.KnowledgeDocuments.AsNoTracking().Include(d => d.Chunks)
+            .SingleAsync(d => d.Id == doc.Id);
+        Assert.Equal(DocumentIngestionStatus.Completed, saved.Status);
+        Assert.Single(saved.Chunks);
+        Assert.Equal("Succeeded", (await db.DocumentIngestionJobs.AsNoTracking()
+            .SingleAsync(j => j.DocumentId == doc.Id)).Status);
+        Assert.Single(vectors.Points);
+        Assert.Contains(saved.Chunks.Single().Id, vectors.Points);
+    }
+
     private WebApplicationFactory<Program> CreateFactory(
         IContentGenerator generator,
         FakeVectors? vectors = null
@@ -1218,6 +1371,8 @@ public sealed class ContentDraftApiTests(SqlServerFixture database)
     {
         public IReadOnlyList<VectorSearchHit> Hits { get; set; } = [];
         public bool FailNextUpsert { get; set; }
+        public Func<Task>? BeforeUpsert { get; set; }
+        public HashSet<Guid> Points { get; } = [];
 
         public Task<IReadOnlyList<VectorSearchHit>> SearchAsync(
             ReadOnlyMemory<float> vector,
@@ -1226,18 +1381,26 @@ public sealed class ContentDraftApiTests(SqlServerFixture database)
             CancellationToken ct
         ) => Task.FromResult(Hits);
 
-        public Task UpsertAsync(IReadOnlyList<VectorDocument> documents, CancellationToken ct)
+        public async Task UpsertAsync(IReadOnlyList<VectorDocument> documents, CancellationToken ct)
         {
             if (FailNextUpsert)
             {
                 FailNextUpsert = false;
                 throw new IOException("Simulated index failure");
             }
-            return Task.CompletedTask;
+            if (BeforeUpsert is { } beforeUpsert)
+                await beforeUpsert();
+            Points.UnionWith(documents.Select(document => document.Id));
         }
 
         public Task DeleteDocumentAsync(Guid documentId, CancellationToken ct) =>
             Task.CompletedTask;
+
+        public Task DeleteChunksAsync(IReadOnlyList<Guid> chunkIds, CancellationToken ct)
+        {
+            Points.ExceptWith(chunkIds);
+            return Task.CompletedTask;
+        }
     }
 
     private sealed class FakeContentGenerator : IContentGenerator

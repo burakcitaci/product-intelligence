@@ -30,6 +30,8 @@ internal sealed class ContentDraftConfiguration : IEntityTypeConfiguration<Conte
         builder.Property(x => x.Version).HasDefaultValue(1).IsConcurrencyToken();
         builder
             .Property(x => x.Revisions)
+            .HasField("_revisions")
+            .UsePropertyAccessMode(PropertyAccessMode.Field)
             .HasColumnType("nvarchar(max)")
             .HasDefaultValueSql("N'[]'")
             .HasConversion(
@@ -39,7 +41,7 @@ internal sealed class ContentDraftConfiguration : IEntityTypeConfiguration<Conte
                     ?? new()
             )
             .Metadata.SetValueComparer(
-                new ValueComparer<List<ContentDraftRevision>>(
+                new ValueComparer<IReadOnlyList<ContentDraftRevision>>(
                     (left, right) =>
                         JsonSerializer.Serialize(left, JsonOptions)
                         == JsonSerializer.Serialize(right, JsonOptions),
@@ -62,13 +64,15 @@ internal sealed class ContentDraftConfiguration : IEntityTypeConfiguration<Conte
         builder.Property(x => x.IsCurrent).HasDefaultValue(false);
         builder
             .Property(x => x.Highlights)
+            .HasField("_highlights")
+            .UsePropertyAccessMode(PropertyAccessMode.Field)
             .HasColumnType("nvarchar(max)")
             .HasConversion(
                 value => JsonSerializer.Serialize(value, JsonOptions),
                 value => JsonSerializer.Deserialize<List<string>>(value, JsonOptions) ?? new()
             )
             .Metadata.SetValueComparer(
-                new ValueComparer<List<string>>(
+                new ValueComparer<IReadOnlyList<string>>(
                     (left, right) =>
                         JsonSerializer.Serialize(left, JsonOptions)
                         == JsonSerializer.Serialize(right, JsonOptions),

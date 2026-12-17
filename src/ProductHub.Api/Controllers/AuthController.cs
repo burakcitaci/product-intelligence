@@ -3,14 +3,12 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
-using ProductHub.Infrastructure.Persistence;
-using ProductHub.Infrastructure.Security;
+using ProductHub.Application.Users;
 
 namespace ProductHub.Api.Controllers;
 
 [ApiController, Route("api/auth")]
-public sealed class AuthController(ProductHubDbContext db) : ControllerBase
+public sealed class AuthController(CredentialSignIn signIn) : ControllerBase
 {
     [AllowAnonymous, HttpPost("login")]
     public async Task<ActionResult<CurrentUserResponse>> Login(
@@ -18,11 +16,8 @@ public sealed class AuthController(ProductHubDbContext db) : ControllerBase
         CancellationToken cancellationToken
     )
     {
-        var email = request.Email.Trim().ToLowerInvariant();
-        var user = await db
-            .AppUsers.AsNoTracking()
-            .SingleOrDefaultAsync(x => x.Email == email, cancellationToken);
-        if (user is null || !PasswordService.Verify(request.Password, user.PasswordHash))
+        var user = await signIn.VerifyAsync(request.Email, request.Password, cancellationToken);
+        if (user is null)
             return Unauthorized(
                 new ProblemDetails
                 {
@@ -35,7 +30,7 @@ public sealed class AuthController(ProductHubDbContext db) : ControllerBase
             new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()),
             new Claim(ClaimTypes.Name, user.DisplayName),
             new Claim(ClaimTypes.Email, user.Email),
-            new Claim(ClaimTypes.Role, user.Role.ToString()),
+            new Claim(ClaimTypes.Role, user.Role),
         };
         await HttpContext.SignInAsync(
             CookieAuthenticationDefaults.AuthenticationScheme,
@@ -49,7 +44,7 @@ public sealed class AuthController(ProductHubDbContext db) : ControllerBase
             }
         );
         return Ok(
-            new CurrentUserResponse(user.Id, user.Email, user.DisplayName, user.Role.ToString())
+            new CurrentUserResponse(user.Id, user.Email, user.DisplayName, user.Role)
         );
     }
 

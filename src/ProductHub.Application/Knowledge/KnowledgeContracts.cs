@@ -96,6 +96,7 @@ public interface IVectorStore
 {
     Task UpsertAsync(IReadOnlyList<VectorDocument> documents, CancellationToken cancellationToken);
     Task DeleteDocumentAsync(Guid documentId, CancellationToken cancellationToken);
+    Task DeleteChunksAsync(IReadOnlyList<Guid> chunkIds, CancellationToken cancellationToken);
     Task<IReadOnlyList<VectorSearchHit>> SearchAsync(
         ReadOnlyMemory<float> vector,
         int limit,

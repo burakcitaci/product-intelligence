@@ -5,7 +5,7 @@ namespace ProductHub.Application.Products;
 
 public sealed class ProductService(
     IProductRepository repository,
-    ICatalogRepository? catalogs = null
+    ICatalogLookup catalogs
 )
 {
     public async Task<ProductDto> CreateAsync(
@@ -13,7 +13,9 @@ public sealed class ProductService(
         CancellationToken cancellationToken
     )
     {
-        var errors = Validate(command);
+        var errors = ValidateDetails(command.Name, command.Brand, command.Attributes);
+        if (string.IsNullOrWhiteSpace(command.Sku) || command.Sku.Trim().Length > 64)
+            errors["sku"] = ["SKU is required and must not exceed 64 characters."];
         if (errors.Count > 0)
             throw new ValidationException(errors);
 
@@ -22,7 +24,6 @@ public sealed class ProductService(
             throw new ConflictException($"A product with SKU '{sku}' already exists.");
         if (
             command.CatalogId is { } catalogId
-            && catalogs is not null
             && !await catalogs.ExistsAsync(catalogId, cancellationToken)
         )
             throw new ValidationException(
@@ -62,16 +63,7 @@ public sealed class ProductService(
         CancellationToken cancellationToken
     )
     {
-        var errors = Validate(
-            new CreateProductCommand(
-                "existing-sku",
-                command.Name,
-                command.Brand,
-                null,
-                command.CategoryId,
-                command.Attributes
-            )
-        );
+        var errors = ValidateDetails(command.Name, command.Brand, command.Attributes);
         byte[] rowVersion = [];
         try
         {
@@ -95,10 +87,9 @@ public sealed class ProductService(
             command.CategoryId,
             command.Attributes.Select(x => new ProductAttribute(x.Name, x.Value, x.Unit))
         );
-        repository.SetOriginalRowVersion(product, rowVersion);
         try
         {
-            await repository.SaveChangesAsync(cancellationToken);
+            await repository.SaveUpdateAsync(product, rowVersion, cancellationToken);
         }
         catch (ProductConcurrencyException)
         {
@@ -135,20 +126,18 @@ public sealed class ProductService(
         return new PagedResult<ProductDto>(items.Select(Map).ToArray(), page, pageSize, total);
     }
 
-    private static Dictionary<string, string[]> Validate(CreateProductCommand command)
+    private static Dictionary<string, string[]> ValidateDetails(
+        string name, string brand, IReadOnlyList<ProductAttributeData>? attributes)
     {
         var errors = new Dictionary<string, string[]>();
-        if (string.IsNullOrWhiteSpace(command.Sku) || command.Sku.Trim().Length > 64)
-            errors["sku"] = ["SKU is required and must not exceed 64 characters."];
-        if (string.IsNullOrWhiteSpace(command.Name) || command.Name.Trim().Length > 200)
+        if (string.IsNullOrWhiteSpace(name) || name.Trim().Length > 200)
             errors["name"] = ["Name is required and must not exceed 200 characters."];
-        if (string.IsNullOrWhiteSpace(command.Brand) || command.Brand.Trim().Length > 100)
+        if (string.IsNullOrWhiteSpace(brand) || brand.Trim().Length > 100)
             errors["brand"] = ["Brand is required and must not exceed 100 characters."];
-        if (command.Attributes is null)
+        if (attributes is null)
             errors["attributes"] = ["Attributes must be supplied."];
         else if (
-            command
-                .Attributes.GroupBy(x => x.Name?.Trim(), StringComparer.OrdinalIgnoreCase)
+            attributes.GroupBy(x => x.Name?.Trim(), StringComparer.OrdinalIgnoreCase)
                 .Any(x => x.Count() > 1)
         )
             errors["attributes"] = ["Attribute names must be unique."];

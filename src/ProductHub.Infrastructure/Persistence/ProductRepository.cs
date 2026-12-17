@@ -17,8 +17,11 @@ internal sealed class ProductRepository(ProductHubDbContext dbContext) : IProduc
     public Task<Product?> GetForUpdateAsync(Guid id, CancellationToken cancellationToken) =>
         dbContext.Products.SingleOrDefaultAsync(x => x.Id == id, cancellationToken);
 
-    public void SetOriginalRowVersion(Product product, byte[] rowVersion) =>
-        dbContext.Entry(product).Property(x => x.RowVersion).OriginalValue = rowVersion;
+    public Task SaveUpdateAsync(Product product, byte[] expectedVersion, CancellationToken ct)
+    {
+        dbContext.Entry(product).Property(x => x.RowVersion).OriginalValue = expectedVersion;
+        return SaveChangesAsync(ct);
+    }
 
     public Task<bool> SkuExistsAsync(string sku, CancellationToken cancellationToken) =>
         dbContext.Products.AnyAsync(x => x.Sku == sku, cancellationToken);

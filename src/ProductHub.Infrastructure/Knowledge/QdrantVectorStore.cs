@@ -5,7 +5,7 @@ using ProductHub.Application.Knowledge;
 
 namespace ProductHub.Infrastructure.Knowledge;
 
-internal sealed class QdrantVectorStore(HttpClient client, IOptions<RagSettings> settings)
+internal sealed class QdrantVectorStore(HttpClient client, IOptions<KnowledgeProviderSettings> settings)
     : IVectorStore
 {
     private readonly SemaphoreSlim _lock = new(1, 1);
@@ -49,6 +49,17 @@ internal sealed class QdrantVectorStore(HttpClient client, IOptions<RagSettings>
             },
             ct
         );
+        await EnsureSuccessAsync(response, "qdrant-delete-failed", ct);
+    }
+
+    public async Task DeleteChunksAsync(IReadOnlyList<Guid> chunkIds, CancellationToken ct)
+    {
+        if (chunkIds.Count == 0)
+            return;
+        await EnsureCollectionAsync(ct);
+        using var response = await client.PostAsJsonAsync(
+            $"collections/{settings.Value.CollectionName}/points/delete?wait=true",
+            new { points = chunkIds }, ct);
         await EnsureSuccessAsync(response, "qdrant-delete-failed", ct);
     }
 

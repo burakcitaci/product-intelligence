@@ -29,7 +29,7 @@ public sealed class ContentDraft
         Title = Required(title, nameof(title), 200);
         ShortDescription = Required(shortDescription, nameof(shortDescription), 500);
         LongDescription = Required(longDescription, nameof(longDescription), 8000);
-        Highlights = highlights.Select(x => Required(x, nameof(highlights), 300)).ToList();
+        _highlights = highlights.Select(x => Required(x, nameof(highlights), 300)).ToList();
         if (Highlights.Count > 5)
             throw new ArgumentException("At most five highlights are allowed.", nameof(highlights));
         GenerationId = generationId;
@@ -43,13 +43,15 @@ public sealed class ContentDraft
     public string Title { get; private set; } = null!;
     public string ShortDescription { get; private set; } = null!;
     public string LongDescription { get; private set; } = null!;
-    public List<string> Highlights { get; private set; } = [];
+    private List<string> _highlights = [];
+    public IReadOnlyList<string> Highlights => _highlights.AsReadOnly();
     public ContentDraftStatus Status { get; private set; }
     public DateTimeOffset CreatedAt { get; private set; }
     public Guid GenerationId { get; private set; }
     public Guid? SourceDraftId { get; private set; }
     public int Version { get; private set; } = 1;
-    public List<ContentDraftRevision> Revisions { get; private set; } = [];
+    private List<ContentDraftRevision> _revisions = [];
+    public IReadOnlyList<ContentDraftRevision> Revisions => _revisions.AsReadOnly();
     public string? ClaimReviewJson { get; private set; }
 
     public void RecordClaimReview(string json) => ClaimReviewJson = json;
@@ -102,7 +104,7 @@ public sealed class ContentDraft
         Title = Required(title, nameof(title), 200);
         ShortDescription = Required(shortDescription, nameof(shortDescription), 500);
         LongDescription = Required(longDescription, nameof(longDescription), 8000);
-        Highlights = materialized;
+        _highlights = materialized;
         Version++;
     }
 
@@ -131,7 +133,7 @@ public sealed class ContentDraft
 
     public void RecordRevision(string origin, string? authorId)
     {
-        Revisions.Add(
+        _revisions.Add(
             new(
                 Version,
                 DateTimeOffset.UtcNow,
@@ -150,7 +152,7 @@ public sealed class ContentDraft
     private void EnsureHistory()
     {
         if (Revisions.Count == 0)
-            Revisions.Add(
+            _revisions.Add(
                 new(
                     Version,
                     CreatedAt,
@@ -182,5 +184,8 @@ public sealed record ContentDraftRevision(
     string Title,
     string ShortDescription,
     string LongDescription,
-    string[] Highlights
-);
+    IReadOnlyList<string> Highlights
+)
+{
+    public IReadOnlyList<string> Highlights { get; } = Array.AsReadOnly(Highlights.ToArray());
+}

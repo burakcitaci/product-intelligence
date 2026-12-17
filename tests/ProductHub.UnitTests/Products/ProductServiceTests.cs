@@ -10,7 +10,7 @@ public sealed class ProductServiceTests
     public async Task CreateAsync_PersistsValidProduct()
     {
         var repository = new FakeRepository();
-        var result = await new ProductService(repository).CreateAsync(
+        var result = await new ProductService(repository, new CatalogLookup()).CreateAsync(
             new CreateProductCommand("sku-1", "Widget", "Acme", null, null, []),
             CancellationToken.None
         );
@@ -23,7 +23,7 @@ public sealed class ProductServiceTests
     {
         var repository = new FakeRepository { ExistingSku = true };
         await Assert.ThrowsAsync<ConflictException>(() =>
-            new ProductService(repository).CreateAsync(
+            new ProductService(repository, new CatalogLookup()).CreateAsync(
                 new CreateProductCommand("sku-1", "Widget", "Acme", null, null, []),
                 CancellationToken.None
             )
@@ -33,7 +33,7 @@ public sealed class ProductServiceTests
     [Fact]
     public async Task ListAsync_RejectsUnboundedPageSize() =>
         await Assert.ThrowsAsync<ValidationException>(() =>
-            new ProductService(new FakeRepository()).ListAsync(1, 101, CancellationToken.None)
+            new ProductService(new FakeRepository(), new CatalogLookup()).ListAsync(1, 101, CancellationToken.None)
         );
 
     [Fact]
@@ -42,7 +42,7 @@ public sealed class ProductServiceTests
         var product = Product.Create("sku-1", "Widget", "Acme");
         var repository = new FakeRepository();
         repository.Products.Add(product);
-        var result = await new ProductService(repository).UpdateAsync(
+        var result = await new ProductService(repository, new CatalogLookup()).UpdateAsync(
             new UpdateProductCommand(
                 product.Id,
                 "Updated widget",
@@ -55,6 +55,12 @@ public sealed class ProductServiceTests
         );
         Assert.Equal("Updated widget", result.Name);
         Assert.Single(result.Attributes);
+    }
+
+    private sealed class CatalogLookup : ICatalogLookup
+    {
+        public Task<bool> ExistsAsync(Guid id, CancellationToken cancellationToken) =>
+            Task.FromResult(false);
     }
 
     private sealed class FakeRepository : IProductRepository
@@ -75,7 +81,8 @@ public sealed class ProductServiceTests
         public Task<Product?> GetForUpdateAsync(Guid id, CancellationToken cancellationToken) =>
             Task.FromResult(Products.SingleOrDefault(x => x.Id == id));
 
-        public void SetOriginalRowVersion(Product product, byte[] rowVersion) { }
+        public Task SaveUpdateAsync(Product product, byte[] expectedVersion, CancellationToken ct) =>
+            SaveChangesAsync(ct);
 
         public Task<bool> SkuExistsAsync(string sku, CancellationToken cancellationToken) =>
             Task.FromResult(ExistingSku);

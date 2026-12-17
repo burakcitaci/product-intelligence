@@ -4,7 +4,7 @@ using ProductHub.Application.Knowledge;
 
 namespace ProductHub.Infrastructure.Knowledge;
 
-internal sealed class OllamaEmbeddingGenerator(HttpClient client, IOptions<RagSettings> settings)
+internal sealed class OllamaEmbeddingGenerator(HttpClient client, IOptions<KnowledgeProviderSettings> settings)
     : ITextEmbeddingGenerator
 {
     public async Task<IReadOnlyList<ReadOnlyMemory<float>>> GenerateAsync(

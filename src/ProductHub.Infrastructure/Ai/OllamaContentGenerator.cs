@@ -11,7 +11,7 @@ using ProductHub.Application.Content;
 namespace ProductHub.Infrastructure.Ai;
 
 public sealed class OllamaContentGenerator(
-    IOptions<AiSettings> settings,
+    IOptions<OllamaGenerationSettings> settings,
     ILogger<OllamaContentGenerator> logger,
     IChatClient? client = null
 ) : IContentGenerator

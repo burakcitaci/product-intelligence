@@ -11,7 +11,7 @@ internal sealed class AgentWorkflowConfiguration : IEntityTypeConfiguration<Agen
         b.ToTable("AgentWorkflows");
         b.HasKey(x => x.Id);
         b.Property(x => x.Objective).HasMaxLength(1000).IsRequired();
-        b.Property(x => x.Status).HasConversion<string>().HasMaxLength(30);
+        b.Property(x => x.Status).HasConversion<string>().HasMaxLength(30).IsConcurrencyToken();
         b.Property(x => x.PlanJson).HasColumnType("nvarchar(max)");
         b.Property(x => x.ResultsJson).HasColumnType("nvarchar(max)");
         b.Property(x => x.ProposalJson).HasColumnType("nvarchar(max)");

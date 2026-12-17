@@ -334,6 +334,7 @@ internal sealed class TestVectors : IVectorStore
         OnUpsert?.Invoke() ?? Task.CompletedTask;
 
     public Task DeleteDocumentAsync(Guid documentId, CancellationToken ct) => Task.CompletedTask;
+    public Task DeleteChunksAsync(IReadOnlyList<Guid> chunkIds, CancellationToken ct) => Task.CompletedTask;
 }
 
 internal sealed class TestKnowledgeStore : IKnowledgeDocumentStore
@@ -453,4 +454,11 @@ internal sealed class TestKnowledgeStore : IKnowledgeDocumentStore
     public void Remove(KnowledgeDocument document) => documents.Remove(document);
 
     public Task SaveChangesAsync(CancellationToken ct) => Task.CompletedTask;
+    public Task SaveProcessingAsync(Guid documentId, Guid? lease, CancellationToken ct) =>
+        SaveChangesAsync(ct);
+    public Task RecordProcessingFailureAsync(KnowledgeDocument document, Guid? lease, string errorCode, CancellationToken ct)
+    {
+        document.Fail(errorCode);
+        return Task.CompletedTask;
+    }
 }

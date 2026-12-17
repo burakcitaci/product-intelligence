@@ -116,7 +116,8 @@ public sealed class ContentGenerationServiceTests
         Assert.Equal("ollama-unavailable", error.ErrorCode);
         Assert.Equal(AiGenerationStatus.Failed, store.Generation!.Status);
         Assert.Equal("ollama-unavailable", store.Generation.ErrorCode);
-        Assert.Equal(2, store.SaveCount);
+        Assert.Equal(1, store.SaveCount);
+        Assert.Equal(1, store.FailureWriteCount);
     }
 
     [Fact]
@@ -152,6 +153,23 @@ public sealed class ContentGenerationServiceTests
                     cancellation.Token
                 )
         );
+        Assert.Equal("cancelled", store.Generation!.ErrorCode);
+    }
+
+    [Fact]
+    public async Task GenerateAsync_CancelledFinalSaveUsesDedicatedFailureWrite()
+    {
+        using var cancel = new CancellationTokenSource();
+        var store = new FakeStore
+        {
+            Product = Product.Create("SKU-1", "Bottle", "Acme"),
+            CancelOnDraftCommit = cancel,
+        };
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            CreateService(store, new FakeGenerator()).GenerateAsync(
+                new(store.Product.Id, "en", "cancel-final", "test"), cancel.Token));
+        Assert.Equal(2, store.SaveCount);
+        Assert.Equal(1, store.FailureWriteCount);
         Assert.Equal("cancelled", store.Generation!.ErrorCode);
     }
 
@@ -272,7 +290,7 @@ public sealed class ContentGenerationServiceTests
         Assert.Equal(expectedMode, store.Generation!.GroundingMode);
         Assert.Equal(includeFacts, store.Generation.IncludeFacts);
         Assert.Equal(mode == "None" ? null : (int?)5, store.Generation.RequestedTopK);
-        var metadata = await service.GetGenerationMetadataAsync(store.Draft!.Id, default);
+        var metadata = await new DraftQueries(store).GetGenerationMetadataAsync(store.Draft!.Id, default);
         Assert.Equal(mode, metadata.RetrievalMode);
         Assert.Equal(includeFacts, metadata.IncludeFacts);
     }
@@ -380,10 +398,10 @@ public sealed class ContentGenerationServiceTests
             default
         );
         await Assert.ThrowsAsync<ConflictException>(() =>
-            service.ReviewAsync(draft.Id, true, default)
+            new DraftCommands(store).ApproveAsync(draft.Id, default)
         );
         Assert.Equal(ContentDraftStatus.PendingReview, store.Draft!.Status);
-        var approved = await service.ReviewAsync(draft.Id, true, default, true, "reviewer-123");
+        var approved = await new DraftCommands(store).ApproveAsync(draft.Id, default, true, "reviewer-123");
         Assert.True(approved.Review!.WarningsAcknowledged);
         Assert.Equal("reviewer-123", approved.Review.AcknowledgedBy);
         Assert.NotNull(approved.Review.AcknowledgedAt);
@@ -412,7 +430,7 @@ public sealed class ContentGenerationServiceTests
             null,
             [new ProductAttribute("Capacity", "1000", "ml")]
         );
-        var edited = await service.UpdateDraftAsync(
+        var edited = await new DraftCommands(store).UpdateDraftAsync(
             draft.Id,
             new("Capacity: 750 ml", "Short", "Long", ["One", "Two", "Three"]),
             default
@@ -480,7 +498,7 @@ public sealed class ContentGenerationServiceTests
             new(store.Product.Id, "de", "history", "trace"),
             default
         );
-        var updated = await service.UpdateDraftAsync(
+        var updated = await new DraftCommands(store).UpdateDraftAsync(
             original.Id,
             new(
                 "Edited title",
@@ -492,12 +510,12 @@ public sealed class ContentGenerationServiceTests
             ),
             default
         );
-        var revisions = await service.GetRevisionsAsync(original.Id, default);
+        var revisions = await new DraftQueries(store).GetRevisionsAsync(original.Id, default);
         Assert.Equal(2, revisions.Count);
         Assert.Equal(original.Title, revisions.Single(r => r.Origin == "AI").Title);
         Assert.Equal("editor", revisions.Single(r => r.Origin == "Edit").AuthorId);
         await Assert.ThrowsAsync<ConflictException>(() =>
-            service.UpdateDraftAsync(
+            new DraftCommands(store).UpdateDraftAsync(
                 original.Id,
                 new(
                     "Stale edit",
@@ -522,18 +540,17 @@ public sealed class ContentGenerationServiceTests
             new(store.Product.Id, "de", "copy", "trace"),
             default
         );
-        var approved = await service.ReviewAsync(
+        var approved = await new DraftCommands(store).ApproveAsync(
             original.Id,
-            true,
             default,
             true,
             "reviewer",
             original.Version
         );
         Assert.False(approved.IsCurrent);
-        var published = await service.SetCurrentAsync(original.Id, default, approved.Version);
+        var published = await new DraftCommands(store).SetCurrentAsync(original.Id, default, approved.Version);
         Assert.True(published.IsCurrent);
-        var copy = await service.CopyAsync(original.Id, original.Version, "editor", default);
+        var copy = await new DraftCommands(store).CopyAsync(original.Id, original.Version, "editor", default);
         Assert.NotEqual(original.Id, copy.Id);
         Assert.Equal(original.Id, copy.SourceDraftId);
         Assert.Equal(original.Title, copy.Title);
@@ -542,12 +559,14 @@ public sealed class ContentGenerationServiceTests
         Assert.False(copy.Review!.WarningsAcknowledged);
     }
 
-    private sealed class FakeStore : IContentGenerationStore
+    private sealed class FakeStore : IContentGenerationStore, IDraftStore
     {
         public Product Product { get; init; } = null!;
         public AiGeneration? Generation { get; set; }
         public ContentDraft? Draft { get; set; }
         public int SaveCount { get; private set; }
+        public int FailureWriteCount { get; private set; }
+        public CancellationTokenSource? CancelOnDraftCommit { get; init; }
 
         public Task<Product?> GetProductAsync(
             Guid productId,
@@ -574,17 +593,6 @@ public sealed class ContentGenerationServiceTests
             Guid draftId,
             CancellationToken cancellationToken
         ) => Task.FromResult(Draft?.Id == draftId ? Draft : null);
-
-        public Task<IReadOnlyList<ContentDraft>> ListDraftsForUpdateAsync(
-            Guid productId,
-            string language,
-            CancellationToken cancellationToken
-        ) =>
-            Task.FromResult<IReadOnlyList<ContentDraft>>(
-                Draft is not null && Draft.ProductId == productId && Draft.Language == language
-                    ? [Draft]
-                    : []
-            );
 
         public Task<AiGeneration?> GetGenerationByIdAsync(
             Guid generationId,
@@ -614,9 +622,23 @@ public sealed class ContentGenerationServiceTests
             return SaveChangesAsync(cancellationToken);
         }
 
+        public Task RecordFailureAsync(
+            AiGeneration generation, string errorCode, CancellationToken cancellationToken
+        )
+        {
+            generation.Fail(errorCode);
+            FailureWriteCount++;
+            return Task.CompletedTask;
+        }
+
         public Task SaveChangesAsync(CancellationToken cancellationToken)
         {
             SaveCount++;
+            if (Draft is not null && CancelOnDraftCommit is not null)
+            {
+                CancelOnDraftCommit.Cancel();
+                return Task.FromCanceled(cancellationToken);
+            }
             return Task.CompletedTask;
         }
     }

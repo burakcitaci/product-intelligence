@@ -46,7 +46,7 @@ public sealed class ContentGenerationService(
                 cancellationToken
             );
             if (existingDraft is not null)
-                return Map(existingDraft);
+                return DraftQueries.Map(existingDraft);
             throw new ConflictException(
                 existing.Status == AiGenerationStatus.InProgress
                     ? "A generation with this idempotency key is already in progress."
@@ -113,25 +113,10 @@ public sealed class ContentGenerationService(
                 var retrieval = Stopwatch.StartNew();
                 try
                 {
-                    var query = string.Join(
-                        " | ",
-                        new[] { product.Sku, product.Name, product.Brand }.Concat(
-                            command.IncludeFacts
-                                ? product.Attributes.Select(x => $"{x.Name}: {x.Value} {x.Unit}")
-                                : []
-                        )
-                    );
-                    knowledge =
-                        command.FrozenKnowledge
+                    knowledge = command.FrozenKnowledge
                         ?? await knowledgeSearch!.SearchAsync(
-                            new SearchKnowledgeQuery(
-                                query[..Math.Min(query.Length, 2000)],
-                                command.TopK,
-                                product.Id,
-                                retrievalMode
-                            ),
-                            cancellationToken
-                        );
+                            GenerationInput.SearchQuery(product, command.IncludeFacts, command.TopK, retrievalMode),
+                            cancellationToken);
                     retrieval.Stop();
                     if (knowledge.Count == 0)
                     {
@@ -188,29 +173,8 @@ public sealed class ContentGenerationService(
                     );
                 }
             }
-            var context =
-                command.FrozenContext
-                ?? new ProductContentContext(
-                    product.Sku,
-                    product.Name,
-                    product.Brand,
-                    command.IncludeFacts
-                        ? product
-                            .Attributes.Select(x => new ProductFact(x.Name, x.Value, x.Unit))
-                            .ToArray()
-                        : [],
-                    knowledge
-                        .Select(x => new GroundingExcerpt(
-                            x.Citation,
-                            x.Text,
-                            x.DocumentId,
-                            x.ChunkId,
-                            x.DocumentRevision,
-                            x.ChunkRevision
-                        ))
-                        .ToArray(),
-                    command.IncludeFacts
-                );
+            var context = command.FrozenContext
+                ?? GenerationInput.Context(product, command.IncludeFacts, knowledge);
             if (progress is not null)
                 await progress("Generating", cancellationToken);
             var generated = await generator.GenerateAsync(
@@ -228,7 +192,7 @@ public sealed class ContentGenerationService(
             if (progress is not null)
                 await progress("Validating", cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
-            ValidateGenerated(generated);
+            GeneratedContentContract.Validate(generated);
 
             var draft = ContentDraft.Create(
                 product.Id,
@@ -246,7 +210,7 @@ public sealed class ContentGenerationService(
             draft.RecordRevision("AI", null);
             await store.AddDraftAsync(draft, cancellationToken);
             await store.SaveChangesAsync(cancellationToken);
-            return Map(draft);
+            return DraftQueries.Map(draft);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -271,246 +235,18 @@ public sealed class ContentGenerationService(
                 exception
             );
         }
-    }
-
-    public async Task<ContentDraftDto> GetAsync(
-        Guid draftId,
-        CancellationToken cancellationToken
-    ) =>
-        (await store.GetDraftAsync(draftId, cancellationToken)) is { } draft
-            ? Map(draft)
-            : throw new NotFoundException($"Draft '{draftId}' was not found.");
-
-    public async Task<IReadOnlyList<ContentDraftDto>> ListAsync(
-        Guid productId,
-        CancellationToken cancellationToken
-    )
-    {
-        if (await store.GetProductAsync(productId, cancellationToken) is null)
-            throw new NotFoundException($"Product '{productId}' was not found.");
-        return (await store.ListDraftsAsync(productId, cancellationToken)).Select(Map).ToArray();
-    }
-
-    public async Task<ContentDraftDto> ReviewAsync(
-        Guid draftId,
-        bool approve,
-        CancellationToken cancellationToken,
-        bool acknowledgeWarnings = false,
-        string? reviewerId = null,
-        int? version = null,
-        bool publish = false
-    )
-    {
-        var draft =
-            await store.GetDraftForUpdateAsync(draftId, cancellationToken)
-            ?? throw new NotFoundException($"Draft '{draftId}' was not found.");
-        CheckVersion(draft, version);
-        try
+        catch (Exception)
         {
-            if (approve)
-            {
-                if (draft.ClaimReviewJson is not null)
-                {
-                    var review = JsonSerializer.Deserialize<ClaimReviewReport>(
-                        draft.ClaimReviewJson
-                    )!;
-                    if (review.RequiresAcknowledgement)
-                    {
-                        if (!acknowledgeWarnings || string.IsNullOrWhiteSpace(reviewerId))
-                            throw new ConflictException(
-                                "Inspect the claim evidence and explicitly acknowledge review warnings before approval."
-                            );
-                        draft.RecordClaimReview(
-                            JsonSerializer.Serialize(
-                                review with
-                                {
-                                    WarningsAcknowledged = true,
-                                    AcknowledgedBy = reviewerId,
-                                    AcknowledgedAt = DateTimeOffset.UtcNow,
-                                }
-                            )
-                        );
-                    }
-                }
-                draft.Approve();
-            }
-            else
-                draft.Reject();
+            await PersistFailureAsync(generation, "generation-failed");
+            throw;
         }
-        catch (InvalidOperationException)
-        {
-            throw new ConflictException("Draft cannot be reviewed from its current status.");
-        }
-        if (approve && publish)
-            await store.PublishAsync(draft, cancellationToken);
-        else
-            await store.SaveChangesAsync(cancellationToken);
-        return Map(draft);
-    }
-
-    public async Task<ContentDraftDto> SetCurrentAsync(
-        Guid draftId,
-        CancellationToken cancellationToken,
-        int? version = null
-    )
-    {
-        var draft =
-            await store.GetDraftForUpdateAsync(draftId, cancellationToken)
-            ?? throw new NotFoundException($"Draft '{draftId}' was not found.");
-        CheckVersion(draft, version);
-        if (draft.Status != ContentDraftStatus.Approved)
-            throw new ConflictException("Only approved drafts can be published.");
-        if (draft.ClaimReviewJson is not null)
-        {
-            var review = JsonSerializer.Deserialize<ClaimReviewReport>(draft.ClaimReviewJson)!;
-            if (review.RequiresAcknowledgement && !review.WarningsAcknowledged)
-                throw new ConflictException(
-                    "Review warnings must be acknowledged before publishing."
-                );
-        }
-        if (!draft.IsCurrent)
-            await store.PublishAsync(draft, cancellationToken);
-        return Map(draft);
-    }
-
-    public async Task<ContentDraftDto> UpdateDraftAsync(
-        Guid draftId,
-        UpdateDraftCommand command,
-        CancellationToken cancellationToken
-    )
-    {
-        var errors = ValidateDraftUpdate(command);
-        if (errors.Count > 0)
-            throw new ValidationException(errors);
-        var draft =
-            await store.GetDraftForUpdateAsync(draftId, cancellationToken)
-            ?? throw new NotFoundException($"Draft '{draftId}' was not found.");
-        CheckVersion(draft, command.Version);
-        try
-        {
-            draft.UpdateContent(
-                command.Title,
-                command.ShortDescription,
-                command.LongDescription,
-                command.Highlights
-            );
-        }
-        catch (InvalidOperationException)
-        {
-            throw new ConflictException(
-                "Only pending drafts can be edited. Create an editable copy of a reviewed draft."
-            );
-        }
-        Reassess(draft, draft.ClaimReviewJson);
-        draft.RecordRevision("Edit", command.AuthorId);
-        await store.SaveChangesAsync(cancellationToken);
-        return Map(draft);
-    }
-
-    public async Task<IReadOnlyList<ContentDraftRevision>> GetRevisionsAsync(
-        Guid id,
-        CancellationToken ct
-    )
-    {
-        var draft =
-            await store.GetDraftAsync(id, ct)
-            ?? throw new NotFoundException("Draft was not found.");
-        return draft.Revisions.Count > 0
-            ? draft.Revisions.OrderByDescending(r => r.Version).ToArray()
-            :
-            [
-                new(
-                    draft.Version,
-                    draft.CreatedAt,
-                    "Legacy",
-                    null,
-                    draft.Title,
-                    draft.ShortDescription,
-                    draft.LongDescription,
-                    draft.Highlights.ToArray()
-                ),
-            ];
-    }
-
-    public async Task<ContentDraftDto> CopyAsync(
-        Guid id,
-        int? revision,
-        string? authorId,
-        CancellationToken ct
-    )
-    {
-        var source =
-            await store.GetDraftAsync(id, ct)
-            ?? throw new NotFoundException("Draft was not found.");
-        var content = revision is null
-            ? null
-            : (await GetRevisionsAsync(id, ct)).SingleOrDefault(r => r.Version == revision)
-                ?? throw new NotFoundException("Revision was not found.");
-        var copy = ContentDraft.Create(
-            source.ProductId,
-            source.Language,
-            content?.Title ?? source.Title,
-            content?.ShortDescription ?? source.ShortDescription,
-            content?.LongDescription ?? source.LongDescription,
-            content?.Highlights ?? source.Highlights.ToArray(),
-            source.GenerationId
-        );
-        copy.SetSourceDraft(source.Id);
-        Reassess(copy, source.ClaimReviewJson);
-        copy.RecordRevision(revision is null ? "Copy" : "Restore", authorId);
-        await store.AddDraftAsync(copy, ct);
-        await store.SaveChangesAsync(ct);
-        return Map(copy);
-    }
-
-    private static void CheckVersion(ContentDraft draft, int? expected)
-    {
-        if (expected.HasValue && expected.Value != draft.Version)
-            throw new ConflictException(
-                "This draft changed in another session. Reload it before saving or reviewing."
-            );
-    }
-
-    private static void Reassess(ContentDraft draft, string? reviewJson)
-    {
-        if (reviewJson is null)
-            return;
-        var context = JsonSerializer.Deserialize<ClaimReviewReport>(reviewJson)!.Context;
-        draft.RecordClaimReview(
-            JsonSerializer.Serialize(
-                ClaimReview.Assess(
-                    new(
-                        draft.Title,
-                        draft.ShortDescription,
-                        draft.LongDescription,
-                        draft.Highlights
-                    ),
-                    context
-                )
-            )
-        );
-    }
-
-    public async Task<AiGenerationMetadataDto> GetGenerationMetadataAsync(
-        Guid draftId,
-        CancellationToken cancellationToken
-    )
-    {
-        var draft =
-            await store.GetDraftAsync(draftId, cancellationToken)
-            ?? throw new NotFoundException($"Draft '{draftId}' was not found.");
-        var generation =
-            await store.GetGenerationByIdAsync(draft.GenerationId, cancellationToken)
-            ?? throw new NotFoundException($"Generation '{draft.GenerationId}' was not found.");
-        return GenerationMetadataMapper.Map(generation);
     }
 
     private async Task PersistFailureAsync(AiGeneration generation, string errorCode)
     {
-        generation.Fail(errorCode);
         try
         {
-            await store.SaveChangesAsync(CancellationToken.None);
+            await store.RecordFailureAsync(generation, errorCode, CancellationToken.None);
         }
         catch (Exception exception)
         {
@@ -566,63 +302,8 @@ public sealed class ContentGenerationService(
             _ => command.UseRag ? RetrievalMode.Naive : RetrievalMode.None,
         };
 
-    private static void ValidateGenerated(GeneratedProductContent content) =>
-        GeneratedContentContract.Validate(content);
-
-    private static Dictionary<string, string[]> ValidateDraftUpdate(UpdateDraftCommand command)
-    {
-        var errors = new Dictionary<string, string[]>();
-        if (string.IsNullOrWhiteSpace(command.Title) || command.Title.Trim().Length > 200)
-            errors["title"] = ["Title is required and must not exceed 200 characters."];
-        if (
-            string.IsNullOrWhiteSpace(command.ShortDescription)
-            || command.ShortDescription.Trim().Length > 500
-        )
-            errors["shortDescription"] =
-            [
-                "Short description is required and must not exceed 500 characters.",
-            ];
-        if (
-            string.IsNullOrWhiteSpace(command.LongDescription)
-            || command.LongDescription.Trim().Length > 8000
-        )
-            errors["longDescription"] =
-            [
-                "Long description is required and must not exceed 8000 characters.",
-            ];
-        if (
-            command.Highlights is null
-            || command.Highlights.Count > 5
-            || command.Highlights.Any(x => string.IsNullOrWhiteSpace(x) || x.Trim().Length > 300)
-        )
-            errors["highlights"] =
-            [
-                "At most five highlights are allowed; supplied highlights must be non-empty and at most 300 characters.",
-            ];
-        return errors;
-    }
-
     private static string NormalizeLanguage(string language) => language.Trim().ToLowerInvariant();
 
-    public static ContentDraftDto Map(ContentDraft draft) =>
-        new(
-            draft.Id,
-            draft.ProductId,
-            draft.Language,
-            draft.Title,
-            draft.ShortDescription,
-            draft.LongDescription,
-            draft.Highlights.ToArray(),
-            draft.Status,
-            draft.IsCurrent,
-            draft.CreatedAt,
-            draft.GenerationId,
-            draft.ClaimReviewJson is null
-                ? null
-                : JsonSerializer.Deserialize<ClaimReviewReport>(draft.ClaimReviewJson),
-            draft.Version,
-            draft.SourceDraftId
-        );
 }
 
 public sealed class DuplicateIdempotencyKeyException(Exception innerException)

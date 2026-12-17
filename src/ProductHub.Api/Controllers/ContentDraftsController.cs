@@ -6,7 +6,7 @@ namespace ProductHub.Api.Controllers;
 
 [ApiController]
 [Authorize(Roles = "Admin")]
-public sealed class ContentDraftsController(ContentGenerationService service) : ControllerBase
+public sealed class ContentDraftsController(ContentGenerationService generation, DraftCommands commands, DraftQueries queries) : ControllerBase
 {
     [HttpPost("api/products/{productId:guid}/drafts/generate")]
     [ProducesResponseType<ContentDraftDto>(StatusCodes.Status201Created)]
@@ -21,7 +21,7 @@ public sealed class ContentDraftsController(ContentGenerationService service) : 
         CancellationToken cancellationToken
     )
     {
-        var draft = await service.GenerateAsync(
+        var draft = await generation.GenerateAsync(
             new GenerateDraftCommand(
                 productId,
                 request.Language ?? "de",
@@ -44,7 +44,7 @@ public sealed class ContentDraftsController(ContentGenerationService service) : 
     public async Task<ActionResult<IReadOnlyList<ContentDraftDto>>> List(
         Guid productId,
         CancellationToken cancellationToken
-    ) => Ok(await service.ListAsync(productId, cancellationToken));
+    ) => Ok(await queries.ListAsync(productId, cancellationToken));
 
     [HttpGet("api/drafts/{id:guid}")]
     [ProducesResponseType<ContentDraftDto>(StatusCodes.Status200OK)]
@@ -52,13 +52,13 @@ public sealed class ContentDraftsController(ContentGenerationService service) : 
     public async Task<ActionResult<ContentDraftDto>> Get(
         Guid id,
         CancellationToken cancellationToken
-    ) => Ok(await service.GetAsync(id, cancellationToken));
+    ) => Ok(await queries.GetAsync(id, cancellationToken));
 
     [HttpGet("api/drafts/{id:guid}/generation")]
     public async Task<ActionResult<AiGenerationMetadataDto>> GetGeneration(
         Guid id,
         CancellationToken cancellationToken
-    ) => Ok(await service.GetGenerationMetadataAsync(id, cancellationToken));
+    ) => Ok(await queries.GetGenerationMetadataAsync(id, cancellationToken));
 
     [HttpPost("api/drafts/{id:guid}/approve")]
     public Task<ContentDraftDto> Approve(
@@ -69,9 +69,8 @@ public sealed class ContentDraftsController(ContentGenerationService service) : 
         )]
             ReviewDraftRequest? request = null
     ) =>
-        service.ReviewAsync(
+        commands.ApproveAsync(
             id,
-            true,
             cancellationToken,
             request?.AcknowledgeWarnings ?? false,
             User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value,
@@ -87,7 +86,7 @@ public sealed class ContentDraftsController(ContentGenerationService service) : 
             EmptyBodyBehavior = Microsoft.AspNetCore.Mvc.ModelBinding.EmptyBodyBehavior.Allow
         )]
             ReviewDraftRequest? request = null
-    ) => service.ReviewAsync(id, false, cancellationToken, version: request?.Version);
+    ) => commands.RejectAsync(id, cancellationToken, version: request?.Version);
 
     [HttpPost("api/drafts/{id:guid}/current")]
     public Task<ContentDraftDto> SetCurrent(
@@ -97,13 +96,13 @@ public sealed class ContentDraftsController(ContentGenerationService service) : 
             EmptyBodyBehavior = Microsoft.AspNetCore.Mvc.ModelBinding.EmptyBodyBehavior.Allow
         )]
             ReviewDraftRequest? request = null
-    ) => service.SetCurrentAsync(id, cancellationToken, request?.Version);
+    ) => commands.SetCurrentAsync(id, cancellationToken, request?.Version);
 
     [HttpGet("api/drafts/{id:guid}/revisions")]
-    public Task<IReadOnlyList<ProductHub.Domain.Content.ContentDraftRevision>> Revisions(
+    public Task<IReadOnlyList<DraftRevisionDto>> Revisions(
         Guid id,
         CancellationToken ct
-    ) => service.GetRevisionsAsync(id, ct);
+    ) => queries.GetRevisionsAsync(id, ct);
 
     [HttpPost("api/drafts/{id:guid}/copy")]
     public Task<ContentDraftDto> Copy(
@@ -114,7 +113,7 @@ public sealed class ContentDraftsController(ContentGenerationService service) : 
         )]
             CopyDraftRequest? request = null
     ) =>
-        service.CopyAsync(
+        commands.CopyAsync(
             id,
             request?.Revision,
             User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value,
@@ -127,7 +126,7 @@ public sealed class ContentDraftsController(ContentGenerationService service) : 
         UpdateDraftRequest request,
         CancellationToken cancellationToken
     ) =>
-        service.UpdateDraftAsync(
+        commands.UpdateDraftAsync(
             id,
             new UpdateDraftCommand(
                 request.Title,

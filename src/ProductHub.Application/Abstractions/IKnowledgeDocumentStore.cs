@@ -34,4 +34,8 @@ public interface IKnowledgeDocumentStore
     );
     void Remove(KnowledgeDocument document);
     Task SaveChangesAsync(CancellationToken cancellationToken);
+    Task SaveProcessingAsync(Guid documentId, Guid? lease, CancellationToken cancellationToken);
+    Task RecordProcessingFailureAsync(
+        KnowledgeDocument document, Guid? lease, string errorCode, CancellationToken cancellationToken
+    );
 }

@@ -112,7 +112,7 @@ public sealed class StructuredGenerationTests
     private static ProductContentContext Context => new("SKU", "Bottle", "Acme", [], []);
 
     private static OllamaContentGenerator Create(FakeClient client) =>
-        new(Options.Create(new AiSettings()), NullLogger<OllamaContentGenerator>.Instance, client);
+        new(Options.Create(new OllamaGenerationSettings()), NullLogger<OllamaContentGenerator>.Instance, client);
 
     private sealed class FakeClient : IChatClient
     {

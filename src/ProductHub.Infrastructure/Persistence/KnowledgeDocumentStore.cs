@@ -120,11 +120,60 @@ internal sealed class KnowledgeDocumentStore(ProductHubDbContext db) : IKnowledg
 
     public void Remove(KnowledgeDocument document) => db.KnowledgeDocuments.Remove(document);
 
-    public async Task SaveChangesAsync(CancellationToken ct)
+    public async Task SaveProcessingAsync(Guid documentId, Guid? lease, CancellationToken ct)
+    {
+        await WithLeaseAsync(documentId, lease, () => SaveChangesAsync(ct, false), ct);
+        db.ChangeTracker.AcceptAllChanges();
+    }
+
+    public Task RecordProcessingFailureAsync(
+        KnowledgeDocument document, Guid? lease, string errorCode, CancellationToken ct
+    )
+    {
+        var stagedChunks = db.ChangeTracker.Entries<DocumentChunk>()
+            .Where(entry => entry.State == EntityState.Added && entry.Entity.DocumentId == document.Id)
+            .ToArray();
+        foreach (var chunk in stagedChunks)
+            chunk.State = EntityState.Detached;
+        db.Entry(document).State = EntityState.Detached;
+        return WithLeaseAsync(document.Id, lease, () => db.KnowledgeDocuments
+            .Where(x => x.Id == document.Id && x.Status == DocumentIngestionStatus.Pending)
+            .ExecuteUpdateAsync(set => set
+                .SetProperty(x => x.Status, DocumentIngestionStatus.Failed)
+                .SetProperty(x => x.ProcessingStage, "Failed")
+                .SetProperty(x => x.ErrorCode, errorCode)
+                .SetProperty(x => x.CompletedAt, DateTimeOffset.UtcNow), ct), ct);
+    }
+
+    private async Task WithLeaseAsync(Guid documentId, Guid? lease, Func<Task> write, CancellationToken ct)
+    {
+        if (lease is null)
+        {
+            await write();
+            return;
+        }
+
+        await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            // Hold the lease row until the document write commits.
+            await using var transaction = await db.Database.BeginTransactionAsync(
+                System.Data.IsolationLevel.Serializable, ct);
+            if (!await db.DocumentIngestionJobs.AnyAsync(j =>
+                j.DocumentId == documentId && j.LeaseToken == lease && j.Status == "Running"
+                && j.LeaseExpiresAt > DateTimeOffset.UtcNow, ct))
+                throw new ConflictException("The document processing lease ended.");
+            await write();
+            await transaction.CommitAsync(ct);
+        });
+    }
+
+    public Task SaveChangesAsync(CancellationToken ct) => SaveChangesAsync(ct, true);
+
+    private async Task SaveChangesAsync(CancellationToken ct, bool acceptChanges)
     {
         try
         {
-            await db.SaveChangesAsync(ct);
+            await db.SaveChangesAsync(acceptChanges, ct);
         }
         catch (DbUpdateConcurrencyException)
         {

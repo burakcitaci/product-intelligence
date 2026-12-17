@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using ProductHub.Application.Abstractions;
+using ProductHub.Application.Products;
 using ProductHub.Domain.Agents;
 using ProductHub.Domain.Products;
 
@@ -18,5 +19,15 @@ internal sealed class AgentWorkflowStore(ProductHubDbContext db) : IAgentWorkflo
             ? db.Products.SingleOrDefaultAsync(x => x.Id == id, ct)
             : db.Products.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
 
-    public Task SaveChangesAsync(CancellationToken ct) => db.SaveChangesAsync(ct);
+    public async Task SaveChangesAsync(CancellationToken ct)
+    {
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            throw new ConflictException("The workflow or product changed. Reload before deciding.");
+        }
+    }
 }
