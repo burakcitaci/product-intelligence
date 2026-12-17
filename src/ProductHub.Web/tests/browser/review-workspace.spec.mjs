@@ -482,19 +482,34 @@ test("review tables share type, contain phone overflow and support keyboard cont
 test("queue keeps the server page on refresh and distinguishes an error from an empty filter", async ({ page }) => {
   const state = await mockWorkspace(page);
   populateQueue(state);
+  const productsLoaded = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === "/api/products" && response.ok(),
+  );
   await page.goto(`/?catalog=${catalogId}`);
+  await (await productsLoaded).finished();
+  const pageTwoLoaded = () => page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return url.pathname.endsWith("/review-queue") &&
+      url.searchParams.get("page") === "2" && response.ok();
+  });
   const next = page.getByRole("button", { name: "Page 2", exact: true });
   await next.click();
   await expect(next).toHaveAttribute("aria-current", "page");
   await expect(page.getByText("31 products · Page 2 of 2")).toBeVisible();
-  await page.getByRole("button", { name: "Refresh queue" }).click();
+  await Promise.all([
+    pageTwoLoaded(),
+    page.getByRole("button", { name: "Refresh queue" }).click(),
+  ]);
   await expect(page.getByText("31 products · Page 2 of 2")).toBeVisible();
   state.queueError = true;
   await page.getByRole("button", { name: "Refresh queue" }).click();
   await expect(page.getByRole("alert")).toContainText("Could not load the review queue");
   await expect(page.getByText("No products in this queue")).toHaveCount(0);
   state.queueError = false;
-  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await Promise.all([
+    pageTwoLoaded(),
+    page.getByRole("button", { name: "Retry", exact: true }).click(),
+  ]);
   await expect(page.getByText("31 products · Page 2 of 2")).toBeVisible();
   await page.getByRole("textbox", { name: "Search products…" }).fill("no matching products");
   await expect(page.getByText("No products in this queue")).toBeVisible();
